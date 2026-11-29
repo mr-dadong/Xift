@@ -51,6 +51,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runL2(ctx, args[1:], stdout, stderr)
 		case "search":
 			return runSearch(ctx, args[1:], stdout, stderr)
+		case "mcp":
+			return runMCP(ctx, args[1:], os.Stdin, stdout, stderr)
 		case "-h", "--help", "help":
 			printUsage(stdout)
 			return 0
@@ -74,6 +76,8 @@ Usage:
   xift snapshot export|import|list|remove
                                       Export/import/mount read-only volume snapshots
   xift l2 add|remove|status           Manage the whitelisted L2 content index
+  xift mcp [--transport stdio|sse|http]
+                                      Serve MCP tools to local AI agents
 
 Query DSL examples:
   xift report 2026 ext:pdf,docx !draft
