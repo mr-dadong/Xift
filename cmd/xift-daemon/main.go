@@ -15,6 +15,7 @@ import (
 	"github.com/mr-dadong/Xift/internal/provider"
 	"github.com/mr-dadong/Xift/internal/provider/platform"
 	"github.com/mr-dadong/Xift/internal/storage"
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 // newProvider opens the platform read-only scan provider. Tests replace it to
@@ -29,12 +30,18 @@ func main() {
 		endpoint    string
 		enableL2    bool
 		enableWatch bool
+		showVersion bool
 	)
 	flag.StringVar(&dataDir, "data-dir", storage.DefaultDataDir(), "index data directory")
 	flag.StringVar(&endpoint, "endpoint", "", "IPC endpoint override (default: per-user local endpoint)")
 	flag.BoolVar(&enableL2, "l2", false, "enable the whitelisted L2 content index")
 	flag.BoolVar(&enableWatch, "watch", true, "deliver live kernel file events to the index")
+	flag.BoolVar(&showVersion, "version", false, "print build version and exit")
 	flag.Parse()
+	if showVersion {
+		version.Print(os.Stdout, "xift-daemon")
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

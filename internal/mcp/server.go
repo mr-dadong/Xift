@@ -3,6 +3,8 @@ package mcp
 import (
 	"encoding/json"
 	"sync"
+
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 const (
@@ -15,9 +17,12 @@ const (
 	// LatestProtocolVersion is advertised when a client asks for an unknown revision.
 	LatestProtocolVersion = ProtocolVersion20250618
 
-	DefaultServerName    = "xift"
-	DefaultServerVersion = "0.1.0"
+	DefaultServerName = "xift"
 )
+
+// DefaultServerVersion follows the build version injected into the binary so
+// serverInfo never reports a hardcoded version that drifts from the artifact.
+var DefaultServerVersion = version.Version
 
 var supportedVersions = map[string]bool{
 	ProtocolVersion20250618: true,

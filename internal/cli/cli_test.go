@@ -19,6 +19,7 @@ import (
 	"github.com/mr-dadong/Xift/internal/query"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/storage/lsm"
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 func TestCLIEndToEndIndexSearchJSONPipeAndFoldedIn(t *testing.T) {
@@ -307,4 +308,68 @@ func TestCLIDaemonModeMatchesLocalAndUnreachableFailsLoudly(t *testing.T) {
 	if !strings.Contains(uErr, deadEP) {
 		t.Fatalf("unreachable daemon stderr %q does not mention endpoint %q", uErr, deadEP)
 	}
+}
+
+func TestCLIVersionCommand(t *testing.T) {
+	t.Run("--version prints one line and exits 0", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), []string{"--version"}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("xift --version exited %d: %s", code, errBuf.String())
+		}
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("xift --version wrote %d lines, want 1: %q", len(lines), out.String())
+		}
+		if !strings.HasPrefix(lines[0], "xift version ") {
+			t.Fatalf("version line = %q, want prefix %q", lines[0], "xift version ")
+		}
+		if !strings.Contains(lines[0], version.Version) {
+			t.Fatalf("version line = %q, want the build version %q", lines[0], version.Version)
+		}
+	})
+
+	t.Run("version --json emits four fields", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), []string{"version", "--json"}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("xift version --json exited %d: %s", code, errBuf.String())
+		}
+		var got map[string]any
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatalf("version --json is not valid JSON: %v (raw=%s)", err, out.String())
+		}
+		if len(got) != 4 {
+			t.Fatalf("version --json keys = %v, want exactly four", got)
+		}
+		for _, key := range []string{"name", "version", "commit", "build_date"} {
+			v, ok := got[key].(string)
+			if !ok || v == "" {
+				t.Fatalf("version --json[%q] = %#v, want a non-empty string", key, got[key])
+			}
+		}
+		if got["name"] != "xift" {
+			t.Fatalf("version --json name = %#v, want xift", got["name"])
+		}
+	})
+
+	t.Run("version works without an index or daemon", func(t *testing.T) {
+		emptyDataDir := t.TempDir()
+		t.Setenv("XIFT_DATA_DIR", emptyDataDir)
+		var out, errBuf bytes.Buffer
+		code := Run(context.Background(), []string{"version"}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("xift version exited %d: %s", code, errBuf.String())
+		}
+		if strings.TrimSpace(out.String()) == "" {
+			t.Fatalf("xift version wrote no output")
+		}
+		entries, err := os.ReadDir(emptyDataDir)
+		if err != nil {
+			t.Fatalf("read data dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("xift version created index files: %v", entries)
+		}
+	})
 }

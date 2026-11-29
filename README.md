@@ -223,6 +223,21 @@ Grab the archive for your platform from [**Releases**](https://github.com/mr-dad
 | 🍎 macOS | ✅ `.zip` | ✅ `.zip` | portable |
 | 🐧 Linux | ✅ `.tar.gz` | ✅ `.tar.gz` | `.deb` · `.rpm` |
 
+Every archive and Linux package contains the complete product:
+
+| Program | Purpose |
+| :--- | :--- |
+| `xift` | command-line search, index and MCP server |
+| `xift-daemon` | resident index with live kernel file events |
+| `xift-ui` | MyGo desktop search window (Launcher / Explorer / tray) |
+
+Check the build you are running (works without an index or a running daemon):
+
+```bash
+xift --version          # xift version 0.1.0 (commit abc1234, built 2026-11-29T12:00:00Z)
+xift version --json     # {"name":"xift","version":"0.1.0","commit":"abc1234","build_date":"..."}
+```
+
 ```bash
 # Debian / Ubuntu
 sudo dpkg -i xift_*_amd64.deb
@@ -235,7 +250,11 @@ sudo rpm -i xift-*.x86_64.rpm
 
 ```bash
 go install github.com/mr-dadong/Xift/cmd/xift@latest
+go install github.com/mr-dadong/Xift/cmd/xift-daemon@latest
+go install github.com/mr-dadong/Xift/cmd/xift-ui@latest
 ```
+
+Source builds report `0.1.0-dev` instead of a tagged version because no release metadata is injected; only the prebuilt artifacts carry the released version.
 
 No C toolchain needed. Ever.
 
