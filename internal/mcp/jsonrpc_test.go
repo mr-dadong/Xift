@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 func TestJSONRPC(t *testing.T) {
@@ -153,6 +155,9 @@ func TestInitialize(t *testing.T) {
 	}
 	if result.ServerInfo.Name == "" || result.ServerInfo.Version == "" {
 		t.Fatalf("serverInfo = %+v", result.ServerInfo)
+	}
+	if result.ServerInfo.Version != version.Version {
+		t.Fatalf("serverInfo.version = %q, want the binary build version %q", result.ServerInfo.Version, version.Version)
 	}
 
 	// An unsupported client version falls back to the newest supported one.

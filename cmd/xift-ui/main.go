@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/mr-dadong/Xift/internal/ui/desktop"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 func main() {
@@ -22,12 +23,18 @@ func main() {
 		startMode    string
 		idleReclaim  time.Duration
 		windowWorker bool
+		showVersion  bool
 	)
 	flag.StringVar(&endpoint, "endpoint", "", "local Daemon IPC endpoint override (default: per-user endpoint)")
 	flag.StringVar(&startMode, "mode", "launcher", "initial window mode: launcher, explorer, or tray")
 	flag.DurationVar(&idleReclaim, "idle-reclaim", desktop.DefaultIdleReclaimDelay, "idle hidden duration before releasing window GPU resources")
 	flag.BoolVar(&windowWorker, "window-worker", false, "internal mode: run GPU window worker controlled by tray supervisor")
+	flag.BoolVar(&showVersion, "version", false, "print build version and exit")
 	flag.Parse()
+	if showVersion {
+		version.Print(os.Stdout, "xift-ui")
+		return
+	}
 
 	if windowWorker {
 		runWindowWorker(endpoint)
