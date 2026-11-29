@@ -90,4 +90,5 @@ func TestFrecencyConcurrentSaveLoad(t *testing.T) {
 	if got := lastPath.Load().(string); final.Score(0, got) <= 0 {
 		t.Fatalf("last saved entry %q missing from final store", got)
 	}
+	_ = final.Close()
 }

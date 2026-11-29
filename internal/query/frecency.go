@@ -201,7 +201,7 @@ func (f *FrecencyStore) Save() error {
 		return fmt.Errorf("query: marshal frecency db: %w", err)
 	}
 
-	if err := fsatomic.WriteFileSync(f.filePath, payload, 0o644); err != nil {
+	if err := fsatomic.WriteFileSync(f.filePath, payload, 0o600); err != nil {
 		return fmt.Errorf("query: write frecency db %q: %w", f.filePath, err)
 	}
 
