@@ -19,6 +19,7 @@ import (
 	"github.com/mr-dadong/Xift/internal/query"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/storage/lsm"
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 func TestCLIEndToEndIndexSearchJSONPipeAndFoldedIn(t *testing.T) {
@@ -323,8 +324,8 @@ func TestCLIVersionCommand(t *testing.T) {
 		if !strings.HasPrefix(lines[0], "xift version ") {
 			t.Fatalf("version line = %q, want prefix %q", lines[0], "xift version ")
 		}
-		if !strings.Contains(lines[0], "0.1.0-dev") {
-			t.Fatalf("version line = %q, want development version for a source build", lines[0])
+		if !strings.Contains(lines[0], version.Version) {
+			t.Fatalf("version line = %q, want the build version %q", lines[0], version.Version)
 		}
 	})
 

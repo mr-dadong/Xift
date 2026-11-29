@@ -2,7 +2,7 @@
 # ARCH and VERSION are injected as environment variables by the CI
 # packages job (nfpm expands ${VAR} in this file):
 #   ARCH=<amd64|arm64> VERSION=<tag-without-v> nfpm pkg -f <this file> ...
-# Contents paths (xift, LICENSE) are relative to the working directory
+# Contents paths (xift, xift-daemon, xift-ui, LICENSE) are relative to the working directory
 # when running nfpm, which the CI job sets to the staging dir.
 name: xift
 arch: "${ARCH}"
