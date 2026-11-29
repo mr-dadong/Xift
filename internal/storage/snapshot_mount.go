@@ -186,7 +186,7 @@ func (e *Engine) RemoveSnapshot(id uint32) error {
 // disappeared is skipped so a missing snapshot never prevents the index from
 // opening; RemoveSnapshot still cleans up the registry entry.
 func (e *Engine) loadSnapshotMounts() {
-	raw, err := fsatomic.ReadFile(snapshotListPath(e.indexDir))
+	raw, err := fsatomic.ReadFileStable(snapshotListPath(e.indexDir))
 	if err != nil {
 		return
 	}

@@ -2,13 +2,15 @@
 // tolerate concurrent readers and writers on every platform.
 //
 // Concurrency contract: ReadFile is safe under any concurrency. WriteFile
-// and WriteFileSync assume a single writer per path. Concurrent writers to
-// the same path are not serialized; because the temp name is fixed, one
-// writer can overwrite another's in-flight temp file, so a replacement may
-// publish a mixture or the other writer's content. Callers that can write
-// the same path from multiple goroutines or processes must serialize those
-// writes themselves. With one writer per path, the last completed write
-// wins.
+// and WriteFileSync give every writer its own uniquely named temp file, so
+// concurrent writers never share a temp: each replacement publishes one
+// complete file and the last writer to rename wins (an earlier writer's
+// update may be lost, matching the plain write-temp-then-replace pattern
+// they replace). A crash before the rename can leave one hidden temp file
+// per interrupted write; later writes use fresh names and do not reuse it.
+// On Windows a replacement can also remove the target name for a moment, so
+// readers of a file that may be replaced should use ReadFileStable, which
+// retries that transient absence while a replacement temp is present.
 //
 // On Windows, replacing a file that another handle holds open fails by
 // default: MoveFileEx is rejected while any reader lacks FILE_SHARE_DELETE
@@ -23,9 +25,11 @@
 package fsatomic
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -35,6 +39,11 @@ var retryBudget = 250 * time.Millisecond
 
 // maxBackoff caps the exponential delay between retry attempts.
 const maxBackoff = 32 * time.Millisecond
+
+// renameWindowBudget bounds how long ReadFileStable waits for a target name
+// that a concurrent replacement has temporarily removed. Only files with a
+// matching replacement temp present are waited on.
+var renameWindowBudget = 25 * time.Millisecond
 
 // Hooks for tests; production values are the platform defaults.
 //
@@ -52,11 +61,10 @@ var (
 )
 
 // WriteFile writes data to path, replacing any existing content via a
-// same-directory temp file (<path>.tmp) followed by an atomic rename. The
-// parent directory is created if missing. If the temp write or the rename
-// fails with a transient conflict, the whole operation is retried within
-// retryBudget; on permanent failure the temp file is removed and the
-// original error returned.
+// uniquely named same-directory temp file followed by an atomic rename. The
+// parent directory is created if missing. If the rename fails with a
+// transient conflict, it is retried within retryBudget; on permanent failure
+// the temp file is removed and the original error returned.
 //
 // WriteFile does not fsync. Use WriteFileSync when the new content must
 // survive a crash.
@@ -75,47 +83,54 @@ func WriteFileSync(path string, data []byte, perm fs.FileMode) error {
 }
 
 func writeFile(path string, data []byte, perm fs.FileMode, durable bool) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	err := retryLoop(func() error {
-		var werr error
-		if durable {
-			werr = writeFileDurable(tmp, data, perm)
-		} else {
-			werr = os.WriteFile(tmp, data, perm)
-		}
-		if werr != nil {
-			return werr
-		}
-		return renameFn(tmp, path)
-	})
+	tmp, err := writeTemp(dir, filepath.Base(path), data, perm, durable)
 	if err != nil {
-		os.Remove(tmp) // best effort; a later write recreates it anyway
+		return err
+	}
+	if err := retryLoop(func() error { return renameFn(tmp, path) }); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if durable {
-		syncDirFn(filepath.Dir(path))
+		syncDirFn(dir)
 	}
 	return nil
 }
 
-// writeFileDurable writes data to path and fsyncs it before closing.
-func writeFileDurable(path string, data []byte, perm fs.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+// writeTemp writes data to a new uniquely named temp file in dir. The name
+// is derived from base so related leftovers are recognizable. On error the
+// temp file is removed before returning.
+func writeTemp(dir, base string, data []byte, perm fs.FileMode, durable bool) (string, error) {
+	f, err := os.CreateTemp(dir, "."+base+"-*.tmp")
 	if err != nil {
-		return err
+		return "", err
+	}
+	name := f.Name()
+	fail := func(err error) (string, error) {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", err
+	}
+	if err := f.Chmod(perm); err != nil {
+		return fail(err)
 	}
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
+		return fail(err)
 	}
-	if err := syncFileFn(f); err != nil {
-		_ = f.Close()
-		return err
+	if durable {
+		if err := syncFileFn(f); err != nil {
+			return fail(err)
+		}
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 // syncDir best-effort flushes the parent directory entry after a replace.
@@ -129,6 +144,54 @@ func syncDir(dir string) {
 	}
 	_ = d.Sync()
 	_ = d.Close()
+}
+
+// ReadFileStable reads a file whose target may be concurrently replaced by
+// WriteFile or WriteFileSync. Windows can briefly remove the target name
+// while a replacement is in flight; ReadFileStable retries that transient
+// os.ErrNotExist for a short budget, but only while a matching replacement
+// temp file (".<base>-*.tmp") is present. A genuinely missing file therefore
+// still returns immediately, as long as no replacement is in progress.
+func ReadFileStable(name string) ([]byte, error) {
+	deadline := time.Now().Add(renameWindowBudget)
+	for {
+		data, err := ReadFile(name)
+		if err == nil || !errors.Is(err, os.ErrNotExist) {
+			return data, err
+		}
+		if !time.Now().Before(deadline) {
+			return nil, err
+		}
+		if hasReplacementTemp(name) {
+			sleepFn(time.Millisecond)
+			continue
+		}
+		// The temp is gone: the replacement may have just completed after our
+		// open failed. Re-read once before concluding the file is absent.
+		data, retryErr := ReadFile(name)
+		if retryErr == nil || !errors.Is(retryErr, os.ErrNotExist) {
+			return data, retryErr
+		}
+		return nil, err
+	}
+}
+
+// hasReplacementTemp reports whether a same-directory replacement temp for
+// name (written by writeTemp) is currently present.
+func hasReplacementTemp(name string) bool {
+	dir := filepath.Dir(name)
+	prefix := "." + filepath.Base(name) + "-"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if !e.IsDir() && strings.HasPrefix(n, prefix) && strings.HasSuffix(n, ".tmp") {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadFile reads the named file, retrying transient open conflicts within

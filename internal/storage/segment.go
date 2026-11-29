@@ -516,7 +516,7 @@ func writeSegmentMeta(path string, meta SegmentMeta) error {
 }
 
 func readSegmentMeta(path string) (SegmentMeta, error) {
-	raw, err := fsatomic.ReadFile(path)
+	raw, err := fsatomic.ReadFileStable(path)
 	if err != nil {
 		return SegmentMeta{}, fmt.Errorf("%w: read meta.hdr: %v", ErrCorruptSegment, err)
 	}
@@ -665,7 +665,7 @@ func openSegment(segDir string, tombGen uint32, cache *lsm.BlockCache) (*Segment
 	wordCount := (int(meta.NodeCount) + 63) / 64
 	s.delBits = make([]uint64, wordCount)
 	activeDelName := tombstoneFileName(tombGen)
-	delRaw, err := fsatomic.ReadFile(filepath.Join(segDir, activeDelName))
+	delRaw, err := fsatomic.ReadFileStable(filepath.Join(segDir, activeDelName))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read %s: %v", ErrCorruptSegment, activeDelName, err)
 	}
