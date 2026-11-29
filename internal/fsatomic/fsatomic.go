@@ -2,10 +2,12 @@
 // tolerate concurrent readers and writers on every platform.
 //
 // Concurrency contract: ReadFile is safe under any concurrency. WriteFile
-// assumes a single writer per path — concurrent writers to the same path
-// are not serialized and may clobber each other's temp file, with the
-// last completed write winning (the same behavior as the plain
-// write-temp-then-replace pattern it replaces).
+// and WriteFileSync assume a single writer per path — concurrent writers
+// to the same path are not serialized and may clobber each other's temp
+// file, with the last completed write winning (the same behavior as the
+// plain write-temp-then-replace pattern they replace). Callers that can
+// write the same path from multiple goroutines must serialize those
+// writes themselves.
 //
 // On Windows, replacing a file that another handle holds open fails by
 // default: MoveFileEx is rejected while any reader lacks FILE_SHARE_DELETE
@@ -44,6 +46,8 @@ var (
 	readFileFn    = defaultReadFile
 	sleepFn       = time.Sleep
 	isTransientFn = isTransient
+	syncFileFn    = func(f *os.File) error { return f.Sync() }
+	syncDirFn     = syncDir
 )
 
 // WriteFile writes data to path, replacing any existing content via a
@@ -52,13 +56,35 @@ var (
 // fails with a transient conflict, the whole operation is retried within
 // retryBudget; on permanent failure the temp file is removed and the
 // original error returned.
+//
+// WriteFile does not fsync. Use WriteFileSync when the new content must
+// survive a crash.
 func WriteFile(path string, data []byte, perm fs.FileMode) error {
+	return writeFile(path, data, perm, false)
+}
+
+// WriteFileSync behaves like WriteFile but also fsyncs the temp file
+// before the atomic replacement and best-effort flushes the parent
+// directory afterwards, so a committed replacement survives a crash.
+// Directory syncing is a no-op on platforms (such as Windows) that cannot
+// fsync a directory.
+func WriteFileSync(path string, data []byte, perm fs.FileMode) error {
+	return writeFile(path, data, perm, true)
+}
+
+func writeFile(path string, data []byte, perm fs.FileMode, durable bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
 	err := retryLoop(func() error {
-		if werr := os.WriteFile(tmp, data, perm); werr != nil {
+		var werr error
+		if durable {
+			werr = writeFileDurable(tmp, data, perm)
+		} else {
+			werr = os.WriteFile(tmp, data, perm)
+		}
+		if werr != nil {
 			return werr
 		}
 		return renameFn(tmp, path)
@@ -67,7 +93,40 @@ func WriteFile(path string, data []byte, perm fs.FileMode) error {
 		os.Remove(tmp) // best effort; a later write recreates it anyway
 		return err
 	}
+	if durable {
+		syncDirFn(filepath.Dir(path))
+	}
 	return nil
+}
+
+// writeFileDurable writes data to path and fsyncs it before closing.
+func writeFileDurable(path string, data []byte, perm fs.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := syncFileFn(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// syncDir best-effort flushes the parent directory entry after a replace.
+// Opening or syncing a directory is not supported on every platform
+// (notably Windows), so failures are ignored; the file fsync above still
+// guarantees the content itself is durable.
+func syncDir(dir string) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
 }
 
 // ReadFile reads the named file, retrying transient open conflicts within
