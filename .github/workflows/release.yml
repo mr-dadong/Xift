@@ -85,7 +85,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Cross-compile product binaries (zero CGO)
+      - name: Cross-compile the product binary (zero CGO)
         run: |
           mkdir -p dist
           ext=""
@@ -94,13 +94,11 @@ jobs:
             -X github.com/mr-dadong/Xift/internal/version.Version=${VERSION} \
             -X github.com/mr-dadong/Xift/internal/version.Commit=${GITHUB_SHA::7} \
             -X github.com/mr-dadong/Xift/internal/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          for cmd in xift xift-daemon xift-ui; do
-            CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
-              go build -trimpath -ldflags "$ldflags" -o "dist/${cmd}${ext}" "./cmd/${cmd}"
-          done
+          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
+            go build -trimpath -ldflags "$ldflags" -o "dist/xift${ext}" ./cmd/xift
           # Go sets 0755 on Linux builds; chmod makes it explicit for all legs
           # (zip stores unix modes in external attrs, so darwin extraction stays executable).
-          chmod 0755 dist/xift*
+          chmod 0755 "dist/xift${ext}"
       - name: Package portable archive
         run: |
           os="${{ matrix.goos }}"; arch="${{ matrix.goarch }}"; v="${VERSION}"
@@ -108,21 +106,20 @@ jobs:
           cd dist
           if [ "$os" = "linux" ]; then
             asset="xift_${v}_${os}_${arch}.tar.gz"
-            tar -czf "$asset" xift xift-daemon xift-ui
+            tar -czf "$asset" xift
             tar -tvf "$asset"   # log proof of exec bit
           else
             asset="xift_${v}_${os}_${arch}.zip"
-            zip -q "$asset" "xift${ext}" "xift-daemon${ext}" "xift-ui${ext}"
+            zip -q "$asset" "xift${ext}"
           fi
           sha256sum "$asset" > "${asset}.sha256"
       - name: Smoke-test injected version (linux/amd64)
         # Only linux/amd64 can run natively on the runner; other legs are covered
-        # by the cross-compile matrix and the verify job.
+        # by the cross-compile matrix and the verify job. Role dispatch is covered
+        # by the unit tests, so the release smoke stays a single assertion.
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: |
           ./dist/xift --version | grep -F "xift version ${VERSION} (commit "
-          ./dist/xift-daemon --version | grep -F "xift-daemon version ${VERSION} "
-          ./dist/xift-ui --version | grep -F "xift-ui version ${VERSION} "
       - uses: actions/upload-artifact@v5
         with:
           name: dist-${{ matrix.goos }}-${{ matrix.goarch }}-artifact
@@ -138,8 +135,6 @@ jobs:
           name: bin-linux-${{ matrix.goarch }}
           path: |
             dist/xift
-            dist/xift-daemon
-            dist/xift-ui
           if-no-files-found: error
 
   packages:
@@ -171,7 +166,7 @@ jobs:
           arch="${{ matrix.goarch }}"
           cp LICENSE pkg/LICENSE
           cd pkg
-          chmod 0755 xift xift-daemon xift-ui
+          chmod 0755 xift
           ARCH="$arch" VERSION="${VERSION}" nfpm pkg -f ../.github/packaging/nfpm.yaml \
             -p deb -t "xift_${VERSION}_linux_${arch}.deb"
           ARCH="$arch" VERSION="${VERSION}" nfpm pkg -f ../.github/packaging/nfpm.yaml \
