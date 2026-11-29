@@ -95,7 +95,10 @@ func TestTier2Regression1M(t *testing.T) {
 	}
 	defer store.Close()
 	coldMs := float64(time.Since(coldStart).Microseconds()) / 1000.0
-	if coldMs > 5_000 {
+	t.Logf("cold start %.1f ms (race=%v)", coldMs, raceEnabled)
+	// Wall-clock SLAs are only meaningful without the race detector's
+	// instrumentation overhead; the non-race test jobs keep this budget strict.
+	if !raceEnabled && coldMs > 5_000 {
 		t.Fatalf("cold start %.1f ms exceeds the wide CI budget", coldMs)
 	}
 
@@ -133,7 +136,8 @@ func TestTier2Regression1M(t *testing.T) {
 
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	p95 := latencies[int(float64(len(latencies)-1)*0.95)]
-	if p95 > 2*time.Second {
+	t.Logf("inverted lookup p95 = %v (race=%v)", p95, raceEnabled)
+	if !raceEnabled && p95 > 2*time.Second {
 		t.Fatalf("inverted lookup p95 = %v exceeds the wide CI budget", p95)
 	}
 
