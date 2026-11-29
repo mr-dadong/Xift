@@ -17,8 +17,8 @@ func withBuildValues(t *testing.T, v, c, d string) {
 }
 
 func TestPackageDefaults(t *testing.T) {
-	if Version != "0.1.0-dev" || Commit != "none" || BuildDate != "unknown" {
-		t.Fatalf("defaults = %q/%q/%q, want 0.1.0-dev/none/unknown", Version, Commit, BuildDate)
+	if Version != "0.2.0-dev" || Commit != "none" || BuildDate != "unknown" {
+		t.Fatalf("defaults = %q/%q/%q, want 0.2.0-dev/none/unknown", Version, Commit, BuildDate)
 	}
 }
 
