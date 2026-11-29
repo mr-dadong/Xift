@@ -68,7 +68,10 @@ func hammerReadWrite(t *testing.T, write func(string, []byte, fs.FileMode) error
 					return
 				default:
 				}
-				raw, err := ReadFile(path)
+				// ReadFileStable is the documented reader for a file that may be
+				// replaced concurrently (every production caller uses it): it
+				// tolerates the replacement's brief absence of the target name.
+				raw, err := ReadFileStable(path)
 				if err != nil {
 					readErrs.Add(1)
 					t.Errorf("concurrent read failed: %v", err)

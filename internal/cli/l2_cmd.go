@@ -63,7 +63,7 @@ func runL2Whitelist(ctx context.Context, sub string, args []string, stdout, stde
 		asJSON    bool
 	)
 	fs.StringVar(&dataDir, "data-dir", defaultDataDir(), "index data directory")
-	fs.BoolVar(&useDaemon, "daemon", false, "apply through the running xift-daemon")
+	fs.BoolVar(&useDaemon, "daemon", false, "apply through the running daemon")
 	fs.StringVar(&endpoint, "endpoint", "", "override Daemon IPC endpoint")
 	fs.BoolVar(&asJSON, "json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
@@ -177,7 +177,7 @@ func runL2StatusCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		asJSON    bool
 	)
 	fs.StringVar(&dataDir, "data-dir", defaultDataDir(), "index data directory")
-	fs.BoolVar(&useDaemon, "daemon", false, "query the running xift-daemon")
+	fs.BoolVar(&useDaemon, "daemon", false, "query the running daemon")
 	fs.StringVar(&endpoint, "endpoint", "", "override Daemon IPC endpoint")
 	fs.BoolVar(&asJSON, "json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {

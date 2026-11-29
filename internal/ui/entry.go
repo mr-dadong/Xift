@@ -1,10 +1,12 @@
-package main
+package ui
 
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -17,7 +19,27 @@ import (
 	"github.com/mr-dadong/Xift/internal/version"
 )
 
-func main() {
+// requestSingleInstanceLock is the tray host's single-instance gate. Tests
+// replace it to assert the lock boundary without touching the OS.
+var requestSingleInstanceLock = func() bool { return mygo.App.RequestSingleInstanceLock() }
+
+// trayRunner runs the zero-GPU tray supervisor. Tests replace it to assert
+// dispatch without creating a tray icon.
+var trayRunner = runTraySupervisor
+
+// workerRunner runs the GPU window worker. Tests replace it to assert dispatch
+// without creating a window.
+var workerRunner = runWindowWorker
+
+// RunMain runs the `xift ui` role of the unified binary and returns a process
+// exit code. It owns the three-path dispatch that used to live in
+// cmd/xift-ui/main.go:
+//
+//   - --version short-circuits before any lock, window or GPU initialization;
+//   - -window-worker runs the GPU render subprocess and MUST bypass the
+//     single-instance lock (it is spawned by the tray host that holds it);
+//   - the default path is the tray supervisor, which holds the lock.
+func RunMain(args []string, stdout, stderr io.Writer) int {
 	var (
 		endpoint     string
 		startMode    string
@@ -25,32 +47,38 @@ func main() {
 		windowWorker bool
 		showVersion  bool
 	)
-	flag.StringVar(&endpoint, "endpoint", "", "local Daemon IPC endpoint override (default: per-user endpoint)")
-	flag.StringVar(&startMode, "mode", "launcher", "initial window mode: launcher, explorer, or tray")
-	flag.DurationVar(&idleReclaim, "idle-reclaim", desktop.DefaultIdleReclaimDelay, "idle hidden duration before releasing window GPU resources")
-	flag.BoolVar(&windowWorker, "window-worker", false, "internal mode: run GPU window worker controlled by tray supervisor")
-	flag.BoolVar(&showVersion, "version", false, "print build version and exit")
-	flag.Parse()
+	fs := flag.NewFlagSet("xift ui", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&endpoint, "endpoint", "", "local Daemon IPC endpoint override (default: per-user endpoint)")
+	fs.StringVar(&startMode, "mode", "launcher", "initial window mode: launcher, explorer, or tray")
+	fs.DurationVar(&idleReclaim, "idle-reclaim", desktop.DefaultIdleReclaimDelay, "idle hidden duration before releasing window GPU resources")
+	fs.BoolVar(&windowWorker, "window-worker", false, "internal mode: run GPU window worker controlled by tray supervisor")
+	fs.BoolVar(&showVersion, "version", false, "print build version and exit")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 	if showVersion {
-		version.Print(os.Stdout, "xift-ui")
-		return
+		version.Print(stdout, "xift")
+		return 0
 	}
 
 	if windowWorker {
-		runWindowWorker(endpoint)
-		return
+		return workerRunner(endpoint, stdout, stderr)
 	}
-	runTraySupervisor(endpoint, startMode, idleReclaim)
+	return trayRunner(endpoint, startMode, idleReclaim, stdout, stderr)
 }
 
 // runTraySupervisor runs the zero-GPU tray and global-hotkey host process.
 // It never creates a MyGo GPU window directly; instead it spawns an on-demand
 // window worker subprocess and terminates it after 30s hidden so the OS reclaims
 // 100% of graphics driver memory.
-func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration) {
-	if !mygo.App.RequestSingleInstanceLock() {
-		fmt.Fprintln(os.Stderr, "xift-ui: another instance is already running")
-		os.Exit(0)
+func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, stdout, stderr io.Writer) int {
+	if !requestSingleInstanceLock() {
+		fmt.Fprintln(stderr, "xift ui: another instance is already running")
+		return 0
 	}
 
 	mygo.App.OnWindowAllClosed(func() {})
@@ -60,7 +88,7 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration) {
 		IdleDelay: idleReclaim,
 		Spawner:   desktop.NewSelfExecWorkerSpawner(endpoint),
 		OnError: func(err error) {
-			log.Printf("xift-ui: window worker error: %v", err)
+			log.Printf("xift ui: window worker error: %v", err)
 		},
 	})
 
@@ -93,7 +121,7 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration) {
 		if len(st.Warnings) > 0 {
 			supervisor.SetWarnings(st.Warnings)
 			for _, w := range st.Warnings {
-				log.Printf("xift-ui: %s", w)
+				log.Printf("xift ui: %s", w)
 			}
 		}
 
@@ -108,19 +136,21 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration) {
 	})
 
 	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
+		log.Printf("xift ui: %v", err)
+		return 1
 	}
+	return 0
 }
 
 // runWindowWorker runs the on-demand MyGo GPU window subprocess controlled over stdin/stdout.
-func runWindowWorker(endpoint string) {
+func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 	mygo.App.OnWindowAllClosed(func() {})
 
 	var outMu sync.Mutex
 	emit := func(evt desktop.WorkerEvent) {
 		outMu.Lock()
 		defer outMu.Unlock()
-		_ = desktop.WriteJSONLine(os.Stdout, evt)
+		_ = desktop.WriteJSONLine(stdout, evt)
 	}
 
 	adapter := platform.NewAdapter()
@@ -203,6 +233,8 @@ func runWindowWorker(endpoint string) {
 	})
 
 	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
+		fmt.Fprintf(stderr, "xift ui: %v\n", err)
+		return 1
 	}
+	return 0
 }

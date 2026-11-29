@@ -347,6 +347,57 @@ func TestReadFileStableWaitsForReplacementWindow(t *testing.T) {
 	}
 }
 
+// TestReadFileStableWaitsWhileReplacementTempPresent pins the reader contract
+// for a stalled publish: while the writer's replacement temp is visible the
+// absence of the target name is expected, so it MUST NOT be reported as a
+// missing file even though the bare-absence window is already spent.
+func TestReadFileStableWaitsWhileReplacementTempPresent(t *testing.T) {
+	overrideHooks(t)
+	sleepFn = time.Sleep
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	tmp := filepath.Join(dir, ".state.json-123.tmp")
+	if err := os.WriteFile(tmp, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Spend the bare-absence budget up front: only the visible replacement
+	// temp may keep the reader waiting from here on.
+	renameWindowBudget = 0
+
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		_ = os.Rename(tmp, path)
+	}()
+
+	got, err := ReadFileStable(path)
+	if err != nil {
+		t.Fatalf("ReadFileStable: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+// TestReadFileStableGivesUpOnStaleReplacementTemp pins the other side of the
+// contract: a leftover temp from a crashed writer must not hang readers, so
+// the in-flight wait stays bounded and the absence eventually surfaces.
+func TestReadFileStableGivesUpOnStaleReplacementTemp(t *testing.T) {
+	overrideHooks(t)
+	sleepFn = time.Sleep
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(filepath.Join(dir, ".state.json-1.tmp"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameWindowBudget = 0
+	replacementWaitBudget = 20 * time.Millisecond
+
+	_, err := ReadFileStable(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist after the in-flight budget", err)
+	}
+}
+
 func TestReadFileStableMissingWithoutTempIsImmediate(t *testing.T) {
 	overrideHooks(t)
 	real := os.ReadFile
