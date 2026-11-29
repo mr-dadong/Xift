@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 	"github.com/mr-dadong/Xift/internal/storage/lsm"
 )
 
@@ -515,7 +516,7 @@ func writeSegmentMeta(path string, meta SegmentMeta) error {
 }
 
 func readSegmentMeta(path string) (SegmentMeta, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := fsatomic.ReadFile(path)
 	if err != nil {
 		return SegmentMeta{}, fmt.Errorf("%w: read meta.hdr: %v", ErrCorruptSegment, err)
 	}
@@ -664,7 +665,7 @@ func openSegment(segDir string, tombGen uint32, cache *lsm.BlockCache) (*Segment
 	wordCount := (int(meta.NodeCount) + 63) / 64
 	s.delBits = make([]uint64, wordCount)
 	activeDelName := tombstoneFileName(tombGen)
-	delRaw, err := os.ReadFile(filepath.Join(segDir, activeDelName))
+	delRaw, err := fsatomic.ReadFile(filepath.Join(segDir, activeDelName))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read %s: %v", ErrCorruptSegment, activeDelName, err)
 	}
