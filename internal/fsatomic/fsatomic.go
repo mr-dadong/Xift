@@ -45,6 +45,12 @@ const maxBackoff = 32 * time.Millisecond
 // matching replacement temp present are waited on.
 var renameWindowBudget = 25 * time.Millisecond
 
+// replacementWaitBudget bounds the additional wait granted while a replacement
+// temp is visible: the writer is mid-publish, so the missing target name is
+// expected rather than a missing file, but a crashed writer's leftover temp
+// must not hang readers forever.
+var replacementWaitBudget = 2 * time.Second
+
 // Hooks for tests; production values are the platform defaults.
 //
 // Discipline: tests may overwrite these hooks only while no fsatomic call
@@ -149,28 +155,54 @@ func syncDir(dir string) {
 // ReadFileStable reads a file whose target may be concurrently replaced by
 // WriteFile or WriteFileSync. Windows can briefly remove the target name
 // while a replacement is in flight; ReadFileStable retries that transient
-// os.ErrNotExist for a short budget, but only while a matching replacement
-// temp file (".<base>-*.tmp") is present. A genuinely missing file therefore
-// still returns immediately, as long as no replacement is in progress.
+// os.ErrNotExist under two budgets:
+//
+//   - while a matching replacement temp (".<base>-*.tmp") is visible the
+//     writer is known to be mid-publish, so the wait is bounded by
+//     renameWindowBudget+replacementWaitBudget — a file-system filter can
+//     stretch the publish window far past the bare-absence window;
+//   - without a visible replacement only renameWindowBudget applies, so a
+//     genuinely missing file still returns after one re-read.
 func ReadFileStable(name string) ([]byte, error) {
-	deadline := time.Now().Add(renameWindowBudget)
+	var absenceDeadline, inflightDeadline time.Time
+	delay := time.Millisecond
+	wait := func() {
+		sleepFn(delay)
+		if delay < maxBackoff {
+			delay *= 2
+		}
+	}
 	for {
 		data, err := ReadFile(name)
 		if err == nil || !errors.Is(err, os.ErrNotExist) {
 			return data, err
 		}
-		if !time.Now().Before(deadline) {
-			return nil, err
+		now := time.Now()
+		if absenceDeadline.IsZero() {
+			absenceDeadline = now.Add(renameWindowBudget)
+			inflightDeadline = now.Add(renameWindowBudget + replacementWaitBudget)
 		}
 		if hasReplacementTemp(name) {
-			sleepFn(time.Millisecond)
-			continue
+			if now.Before(inflightDeadline) {
+				wait()
+				continue
+			}
+			return nil, err
 		}
-		// The temp is gone: the replacement may have just completed after our
-		// open failed. Re-read once before concluding the file is absent.
+		if !now.Before(absenceDeadline) {
+			return nil, err
+		}
+		// The temp is gone: the replacement may have completed just after our
+		// open failed, or a new one may have begun. Re-read once before
+		// concluding the file is absent; keep waiting only if another
+		// replacement temp is now visible.
 		data, retryErr := ReadFile(name)
 		if retryErr == nil || !errors.Is(retryErr, os.ErrNotExist) {
 			return data, retryErr
+		}
+		if hasReplacementTemp(name) {
+			wait()
+			continue
 		}
 		return nil, err
 	}
