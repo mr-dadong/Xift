@@ -129,9 +129,17 @@ func TestMCPWithoutDaemon(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("responses = %d, want 2: %q", len(lines), out.String())
 	}
-	var call mcp.Response
-	if err := json.Unmarshal([]byte(lines[1]), &call); err != nil {
-		t.Fatal(err)
+	byID := make(map[string]mcp.Response, len(lines))
+	for _, line := range lines {
+		var resp mcp.Response
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatalf("stdout line is not JSON-RPC: %v (%q)", err, line)
+		}
+		byID[string(resp.ID)] = resp
+	}
+	call, ok := byID["2"]
+	if !ok {
+		t.Fatalf("missing tools/call response: %v", byID)
 	}
 	if call.Error != nil {
 		t.Fatalf("daemon loss became a protocol error: %+v", call.Error)
