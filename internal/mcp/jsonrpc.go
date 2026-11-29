@@ -60,6 +60,19 @@ func encodeError(id json.RawMessage, code int, message string) []byte {
 	return out
 }
 
+// decodeRequest distinguishes malformed JSON (-32700) from well-formed JSON
+// that is not a request object (-32600).
+func decodeRequest(raw []byte) (Request, int, string) {
+	var req Request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		if !json.Valid(raw) {
+			return req, CodeParseError, fmt.Sprintf("invalid JSON: %v", err)
+		}
+		return req, CodeInvalidRequest, fmt.Sprintf("invalid request: %v", err)
+	}
+	return req, 0, ""
+}
+
 func ensureID(id json.RawMessage) json.RawMessage {
 	if len(id) == 0 {
 		return json.RawMessage("null")
@@ -70,9 +83,9 @@ func ensureID(id json.RawMessage) json.RawMessage {
 // Handle decodes and dispatches one JSON-RPC message. It reports whether a
 // response should be sent; notifications return false.
 func (s *Session) Handle(ctx context.Context, raw []byte) ([]byte, bool) {
-	var req Request
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return encodeError(nil, CodeParseError, fmt.Sprintf("invalid JSON: %v", err)), true
+	req, code, msg := decodeRequest(raw)
+	if code != 0 {
+		return encodeError(nil, code, msg), true
 	}
 	if req.JSONRPC != JSONRPCVersion || req.Method == "" {
 		return encodeError(req.ID, CodeInvalidRequest, "invalid JSON-RPC request"), true

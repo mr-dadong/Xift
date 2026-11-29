@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mr-dadong/Xift/internal/query"
+	"github.com/mr-dadong/Xift/pkg/querymsg"
 )
 
 const (
@@ -37,6 +37,7 @@ func (c *Client) SearchContent(ctx context.Context, req SearchContentRequest) (*
 	if utf8.RuneCountInString(trimmed) < 3 {
 		return nil, fmt.Errorf("sdk: content query must be at least 3 characters; the L2 trigram index cannot answer shorter terms")
 	}
+	req.Query = trimmed
 	if req.Limit <= 0 {
 		req.Limit = DefaultContentLimit
 	} else if req.Limit > MaxContentLimit {
@@ -88,7 +89,10 @@ func (c *Client) SearchContent(ctx context.Context, req SearchContentRequest) (*
 
 func contentIndexDisabled(warnings []string) bool {
 	for _, warning := range warnings {
-		if warning == query.ContentDisabledWarning {
+		if warning == querymsg.ContentDisabledWarning {
+			return true
+		}
+		if strings.Contains(warning, "full-text search is not enabled") {
 			return true
 		}
 	}

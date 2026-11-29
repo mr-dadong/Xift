@@ -24,6 +24,9 @@ const (
 	recentPageSize = 200
 )
 
+// queryStartHook is a test seam that observes daemon query starts.
+var queryStartHook func()
+
 // SearchFiles executes a metadata query through the daemon and returns typed rows.
 func (c *Client) SearchFiles(ctx context.Context, req SearchFilesRequest) (*SearchFilesResult, error) {
 	if c == nil || c.ipc == nil {
@@ -57,63 +60,34 @@ func (c *Client) RecentFiles(ctx context.Context, req RecentFilesRequest) (*Rece
 	c.queryMu.Lock()
 	defer c.queryMu.Unlock()
 
-	if req.PathPrefix == "" {
-		res, err := c.searchFilesLocked(ctx, SearchFilesRequest{
-			Query: query, Limit: req.Limit, Sort: SortMTime, Desc: true,
-		})
-		if err != nil {
-			return nil, err
-		}
-		rows := filterRecentRows(res.Rows, "")
-		if len(rows) > req.Limit {
-			rows = rows[:req.Limit]
-		}
-		return &RecentFilesResult{
-			Total:     res.Total,
-			Returned:  len(rows),
-			Days:      req.Days,
-			Truncated: res.Truncated || res.Total > len(rows),
-			Rows:      rows,
-		}, nil
+	sortCode, _ := sortOrderCode(SortMTime)
+	meta, err := c.ipc.QueryStart(ctx, query, sortCode, true, byte(os.PathSeparator))
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = c.ipc.Cancel(meta.SessionID) }()
+	if queryStartHook != nil {
+		queryStartHook()
 	}
 
-	var rows []FileRow
-	offset, scanned := 0, 0
-	exhausted, truncated := false, false
-	for len(rows) < req.Limit && scanned < maxRecentScan {
-		pageLimit := recentPageSize
-		if remaining := maxRecentScan - scanned; remaining < pageLimit {
-			pageLimit = remaining
+	rows, total, truncated, err := backfillRecent(req.Limit, maxRecentScan, req.PathPrefix, func(offset, size int) (recentPage, error) {
+		vp, ferr := c.ipc.FetchViewport(ctx, meta.SessionID, uint32(offset), uint16(size))
+		if ferr != nil {
+			return recentPage{}, mapError(ferr)
 		}
-		res, err := c.searchFilesLocked(ctx, SearchFilesRequest{
-			Query: query, Limit: pageLimit, Offset: offset, Sort: SortMTime, Desc: true,
-		})
-		if err != nil {
-			return nil, err
+		page := recentPage{
+			rows:      make([]FileRow, 0, len(vp.Rows)),
+			total:     int(meta.Total),
+			retained:  int(meta.Retained),
+			truncated: meta.Truncated,
 		}
-		if len(res.Rows) == 0 {
-			exhausted = true
-			break
+		for _, row := range vp.Rows {
+			page.rows = append(page.rows, fileRowFromIPC(row))
 		}
-		rows = append(rows, filterRecentRows(res.Rows, req.PathPrefix)...)
-		scanned += len(res.Rows)
-		offset += len(res.Rows)
-		if res.Truncated {
-			truncated = true
-			break
-		}
-		if offset >= res.Total {
-			exhausted = true
-			break
-		}
-	}
-	total := len(rows)
-	if len(rows) > req.Limit {
-		rows = rows[:req.Limit]
-		truncated = true
-	}
-	if !exhausted && scanned >= maxRecentScan {
-		truncated = true
+		return page, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &RecentFilesResult{
 		Total:     total,
@@ -124,18 +98,64 @@ func (c *Client) RecentFiles(ctx context.Context, req RecentFilesRequest) (*Rece
 	}, nil
 }
 
-func filterRecentRows(rows []FileRow, prefix string) []FileRow {
-	out := make([]FileRow, 0, len(rows))
-	for _, row := range rows {
-		if row.IsDir {
-			continue
+type recentPage struct {
+	rows      []FileRow
+	total     int
+	retained  int
+	truncated bool
+}
+
+// backfillRecent pages through one query session, applying the path-prefix
+// filter to every page until the limit, the retained set, or maxScan is hit.
+func backfillRecent(limit, maxScan int, prefix string, fetch func(offset, size int) (recentPage, error)) ([]FileRow, int, bool, error) {
+	var rows []FileRow
+	offset, scanned := 0, 0
+	truncated, exhausted := false, false
+	total := 0
+	for len(rows) < limit && scanned < maxScan {
+		size := recentPageSize
+		if remaining := maxScan - scanned; remaining < size {
+			size = remaining
 		}
-		if prefix != "" && !pathMatchesPrefix(row.Path, prefix) {
-			continue
+		page, err := fetch(offset, size)
+		if err != nil {
+			return nil, 0, false, err
 		}
-		out = append(out, row)
+		total = page.total
+		if page.truncated {
+			truncated = true
+		}
+		if len(page.rows) == 0 {
+			exhausted = true
+			break
+		}
+		for _, row := range page.rows {
+			if row.IsDir {
+				continue
+			}
+			if prefix == "" || pathMatchesPrefix(row.Path, prefix) {
+				rows = append(rows, row)
+			}
+		}
+		offset += len(page.rows)
+		scanned += len(page.rows)
+		if offset >= page.retained {
+			exhausted = true
+			break
+		}
 	}
-	return out
+	found := len(rows)
+	if found > limit {
+		rows = rows[:limit]
+		truncated = true
+	}
+	if !exhausted {
+		truncated = true
+	}
+	if prefix == "" {
+		return rows, total, truncated || total > len(rows), nil
+	}
+	return rows, found, truncated, nil
 }
 
 func (c *Client) searchFilesLocked(ctx context.Context, req SearchFilesRequest) (*SearchFilesResult, error) {
@@ -149,6 +169,9 @@ func (c *Client) searchFilesLocked(ctx context.Context, req SearchFilesRequest) 
 		return nil, mapError(err)
 	}
 	defer func() { _ = c.ipc.Cancel(meta.SessionID) }()
+	if queryStartHook != nil {
+		queryStartHook()
+	}
 	result := &SearchFilesResult{
 		Query:     req.Query,
 		Total:     int(meta.Total),
