@@ -235,6 +235,21 @@ flowchart LR
 | 🍎 macOS | ✅ `.zip` | ✅ `.zip` | 免安装 |
 | 🐧 Linux | ✅ `.tar.gz` | ✅ `.tar.gz` | `.deb` · `.rpm` |
 
+每个压缩包与 Linux 安装包都包含完整产品：
+
+| 程序 | 用途 |
+| :--- | :--- |
+| `xift` | 命令行检索、索引管理与 MCP Server |
+| `xift-daemon` | 常驻索引，接收内核实时文件事件 |
+| `xift-ui` | MyGo 桌面搜索窗（Launcher / Explorer / 托盘） |
+
+查看当前构建版本（无需索引或运行中的 daemon）：
+
+```bash
+xift --version          # xift version 0.1.0 (commit abc1234, built 2026-11-29T12:00:00Z)
+xift version --json     # {"name":"xift","version":"0.1.0","commit":"abc1234","build_date":"..."}
+```
+
 ```bash
 # Debian / Ubuntu
 sudo dpkg -i xift_*_amd64.deb
@@ -247,7 +262,11 @@ sudo rpm -i xift-*.x86_64.rpm
 
 ```bash
 go install github.com/mr-dadong/Xift/cmd/xift@latest
+go install github.com/mr-dadong/Xift/cmd/xift-daemon@latest
+go install github.com/mr-dadong/Xift/cmd/xift-ui@latest
 ```
+
+源码构建未注入发布元数据，版本显示为 `0.1.0-dev`；只有预编译产物携带正式版本号。
 
 完全不需要 C 工具链。
 

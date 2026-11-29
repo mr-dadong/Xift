@@ -34,6 +34,11 @@ jobs:
         run: go vet ./...
         env:
           CGO_ENABLED: "0"
+      - name: Version flags short-circuit without daemon or GPU init
+        run: |
+          CGO_ENABLED=0 go run ./cmd/xift --version | grep -F "xift version "
+          CGO_ENABLED=0 go run ./cmd/xift-daemon --version | grep -F "xift-daemon version "
+          CGO_ENABLED=0 go run ./cmd/xift-ui --version | grep -F "xift-ui version "
 
   test:
     strategy:
