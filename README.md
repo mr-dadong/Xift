@@ -332,7 +332,7 @@ non-loopback `Origin` are rejected with `403`.
 
 | Endpoint | Transport |
 | :--- | :--- |
-| `POST /mcp`, `GET /mcp` | Streamable HTTP (session id via `Mcp-Session-Id`) |
+| `POST /mcp`, `DELETE /mcp` | Streamable HTTP (session id via `Mcp-Session-Id`; `GET /mcp` returns `405`) |
 | `GET /sse`, `POST /message?sessionId=…` | Legacy SSE |
 
 Tools exposed by the server:
@@ -340,7 +340,7 @@ Tools exposed by the server:
 | Tool | Parameters | Returns |
 | :--- | :--- | :--- |
 | `search_files` | `query` (required), `limit` 1–100, `offset`, `sort`, `desc` | path, name, `is_dir`, size, mtime, score |
-| `search_content` | `query` (required), `limit` 1–50, `context_lines` 0–5 | path plus matching line numbers and snippets |
+| `search_content` | `query` (required, at least 3 characters), `limit` 1–50, `context_lines` 0–5 | path plus matching line numbers and snippets |
 | `get_recent_files` | `limit` 1–100, `days` 1–3650, optional `path` prefix | newest-first file rows |
 
 `search_content` needs the daemon's L2 index: start `xift-daemon --l2` and add a

@@ -18,6 +18,10 @@ const (
 	MaxLimit = 1000
 	// viewportChunk stays within the daemon's per-fetch viewport cap.
 	viewportChunk = 500
+	// maxRecentScan bounds how many daemon rows RecentFiles inspects.
+	maxRecentScan = 10000
+	// recentPageSize bounds one page of the recent-files backfill loop.
+	recentPageSize = 200
 )
 
 // SearchFiles executes a metadata query through the daemon and returns typed rows.
@@ -46,49 +50,92 @@ func (c *Client) RecentFiles(ctx context.Context, req RecentFilesRequest) (*Rece
 	}
 
 	query := fmt.Sprintf("dm:%dd type:file", req.Days)
-	fetchLimit := req.Limit
 	if req.PathPrefix != "" {
 		query += ` path:"` + escapeDSL(req.PathPrefix) + `"`
-		if over := req.Limit * 4; over < MaxLimit {
-			fetchLimit = over
-		} else {
-			fetchLimit = MaxLimit
-		}
 	}
 
 	c.queryMu.Lock()
 	defer c.queryMu.Unlock()
-	res, err := c.searchFilesLocked(ctx, SearchFilesRequest{
-		Query: query,
-		Limit: fetchLimit,
-		Sort:  SortMTime,
-		Desc:  true,
-	})
-	if err != nil {
-		return nil, err
+
+	if req.PathPrefix == "" {
+		res, err := c.searchFilesLocked(ctx, SearchFilesRequest{
+			Query: query, Limit: req.Limit, Sort: SortMTime, Desc: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		rows := filterRecentRows(res.Rows, "")
+		if len(rows) > req.Limit {
+			rows = rows[:req.Limit]
+		}
+		return &RecentFilesResult{
+			Total:     res.Total,
+			Returned:  len(rows),
+			Days:      req.Days,
+			Truncated: res.Truncated || res.Total > len(rows),
+			Rows:      rows,
+		}, nil
 	}
 
-	filtered := res.Rows[:0]
-	for _, row := range res.Rows {
-		if row.IsDir {
-			continue
+	var rows []FileRow
+	offset, scanned := 0, 0
+	exhausted, truncated := false, false
+	for len(rows) < req.Limit && scanned < maxRecentScan {
+		pageLimit := recentPageSize
+		if remaining := maxRecentScan - scanned; remaining < pageLimit {
+			pageLimit = remaining
 		}
-		if req.PathPrefix != "" && !pathMatchesPrefix(row.Path, req.PathPrefix) {
-			continue
+		res, err := c.searchFilesLocked(ctx, SearchFilesRequest{
+			Query: query, Limit: pageLimit, Offset: offset, Sort: SortMTime, Desc: true,
+		})
+		if err != nil {
+			return nil, err
 		}
-		filtered = append(filtered, row)
+		if len(res.Rows) == 0 {
+			exhausted = true
+			break
+		}
+		rows = append(rows, filterRecentRows(res.Rows, req.PathPrefix)...)
+		scanned += len(res.Rows)
+		offset += len(res.Rows)
+		if res.Truncated {
+			truncated = true
+			break
+		}
+		if offset >= res.Total {
+			exhausted = true
+			break
+		}
 	}
-	rows := filtered
 	total := len(rows)
 	if len(rows) > req.Limit {
 		rows = rows[:req.Limit]
+		truncated = true
+	}
+	if !exhausted && scanned >= maxRecentScan {
+		truncated = true
 	}
 	return &RecentFilesResult{
-		Total:    total,
-		Returned: len(rows),
-		Days:     req.Days,
-		Rows:     rows,
+		Total:     total,
+		Returned:  len(rows),
+		Days:      req.Days,
+		Truncated: truncated,
+		Rows:      rows,
 	}, nil
+}
+
+func filterRecentRows(rows []FileRow, prefix string) []FileRow {
+	out := make([]FileRow, 0, len(rows))
+	for _, row := range rows {
+		if row.IsDir {
+			continue
+		}
+		if prefix != "" && !pathMatchesPrefix(row.Path, prefix) {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func (c *Client) searchFilesLocked(ctx context.Context, req SearchFilesRequest) (*SearchFilesResult, error) {
@@ -101,6 +148,7 @@ func (c *Client) searchFilesLocked(ctx context.Context, req SearchFilesRequest) 
 	if err != nil {
 		return nil, mapError(err)
 	}
+	defer func() { _ = c.ipc.Cancel(meta.SessionID) }()
 	result := &SearchFilesResult{
 		Query:     req.Query,
 		Total:     int(meta.Total),

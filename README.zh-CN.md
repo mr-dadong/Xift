@@ -337,7 +337,7 @@ xift mcp --transport http --addr 127.0.0.1:7331
 
 | 端点 | 传输 |
 | :--- | :--- |
-| `POST /mcp`、`GET /mcp` | Streamable HTTP（会话标识经 `Mcp-Session-Id` 传递） |
+| `POST /mcp`、`DELETE /mcp` | Streamable HTTP（会话标识经 `Mcp-Session-Id` 传递；`GET /mcp` 返回 `405`） |
 | `GET /sse`、`POST /message?sessionId=…` | 旧版 SSE |
 
 服务暴露三个工具：
@@ -345,7 +345,7 @@ xift mcp --transport http --addr 127.0.0.1:7331
 | 工具 | 参数 | 返回 |
 | :--- | :--- | :--- |
 | `search_files` | `query`（必填）、`limit` 1–100、`offset`、`sort`、`desc` | 路径、名称、`is_dir`、大小、修改时间、得分 |
-| `search_content` | `query`（必填）、`limit` 1–50、`context_lines` 0–5 | 路径、命中行号与片段 |
+| `search_content` | `query`（必填，至少 3 个字符）、`limit` 1–50、`context_lines` 0–5 | 路径、命中行号与片段 |
 | `get_recent_files` | `limit` 1–100、`days` 1–3650、可选 `path` 前缀 | 按修改时间倒序的文件行 |
 
 `search_content` 依赖 daemon 的 L2 索引：以 `xift-daemon --l2` 启动，并用

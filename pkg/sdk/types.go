@@ -74,10 +74,11 @@ type RecentFilesRequest struct {
 
 // RecentFilesResult is the outcome of a recent-files lookup.
 type RecentFilesResult struct {
-	Total    int
-	Returned int
-	Days     int
-	Rows     []FileRow
+	Total     int
+	Returned  int
+	Days      int
+	Truncated bool
+	Rows      []FileRow
 }
 
 // SearchContentRequest describes a full-text content search.

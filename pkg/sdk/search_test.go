@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strings"
 	"testing"
 	"time"
 
@@ -266,5 +267,123 @@ func seedTree(t *testing.T, dataDir string, entries []seedEntry) {
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("store.Close: %v", err)
+	}
+}
+
+func TestRecentFilesTotal(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Now()
+	entries := make([]seedEntry, 0, 500)
+	for i := 0; i < 500; i++ {
+		entries = append(entries, seedEntry{name: fmt.Sprintf("f_%04d.txt", i), mtime: now.Add(-time.Duration(i) * time.Minute)})
+	}
+	seedTree(t, dataDir, entries)
+	ep, stop := startDaemon(t, dataDir)
+	defer stop()
+	client := dialForTest(t, ep)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := client.RecentFiles(ctx, sdk.RecentFilesRequest{Limit: 10, Days: 7})
+	if err != nil {
+		t.Fatalf("RecentFiles: %v", err)
+	}
+	if res.Total != 500 || res.Returned != 10 {
+		t.Fatalf("Total/Returned = %d/%d, want 500/10", res.Total, res.Returned)
+	}
+	if !res.Truncated {
+		t.Fatal("Truncated = false with 500 matches limited to 10")
+	}
+
+	smallDir := t.TempDir()
+	smallNow := time.Now()
+	seedTree(t, smallDir, []seedEntry{
+		{name: "a.txt", mtime: smallNow.Add(-time.Hour)},
+		{name: "b.txt", mtime: smallNow.Add(-2 * time.Hour)},
+		{name: "c.txt", mtime: smallNow.Add(-3 * time.Hour)},
+	})
+	smallEP, smallStop := startDaemon(t, smallDir)
+	defer smallStop()
+	smallClient := dialForTest(t, smallEP)
+	defer smallClient.Close()
+
+	res, err = smallClient.RecentFiles(ctx, sdk.RecentFilesRequest{Limit: 10, Days: 7})
+	if err != nil {
+		t.Fatalf("small RecentFiles: %v", err)
+	}
+	if res.Total != 3 || res.Truncated {
+		t.Fatalf("small Total/Truncated = %d/%v, want 3/false", res.Total, res.Truncated)
+	}
+}
+
+func TestRecentFilesBackfill(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Now()
+	entries := []seedEntry{{dir: "src"}, {dir: "othersrc"}}
+	for i := 0; i < 40; i++ {
+		entries = append(entries, seedEntry{
+			parent: "othersrc", name: fmt.Sprintf("decoy_%02d.txt", i),
+			mtime: now.Add(-time.Duration(i+1) * time.Minute),
+		})
+	}
+	for i := 0; i < 5; i++ {
+		entries = append(entries, seedEntry{
+			parent: "src", name: fmt.Sprintf("good_%02d.txt", i),
+			mtime: now.Add(-time.Duration(i+1) * 2 * time.Hour),
+		})
+	}
+	seedTree(t, dataDir, entries)
+	ep, stop := startDaemon(t, dataDir)
+	defer stop()
+	client := dialForTest(t, ep)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := client.RecentFiles(ctx, sdk.RecentFilesRequest{Limit: 10, Days: 7, PathPrefix: "src"})
+	if err != nil {
+		t.Fatalf("RecentFiles: %v", err)
+	}
+	if len(res.Rows) != 5 {
+		t.Fatalf("rows = %d, want the 5 src files (%+v)", len(res.Rows), res.Rows)
+	}
+	for _, row := range res.Rows {
+		if !strings.Contains(strings.ReplaceAll(row.Path, "\\", "/"), "/src/") {
+			t.Fatalf("unexpected path %q", row.Path)
+		}
+	}
+	if res.Total != 5 || res.Truncated {
+		t.Fatalf("Total/Truncated = %d/%v, want 5/false", res.Total, res.Truncated)
+	}
+}
+
+func TestSearchReleasesSession(t *testing.T) {
+	dataDir := t.TempDir()
+	seedIndex(t, dataDir, 20)
+	ep, stop := startDaemon(t, dataDir)
+	defer stop()
+	client := dialForTest(t, ep)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := client.SearchFiles(ctx, sdk.SearchFilesRequest{Query: "ext:go", Limit: 5}); err != nil {
+		t.Fatalf("SearchFiles: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st, err := client.Status(ctx)
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		if st.ActiveSessions == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ActiveSessions = %d after SearchFiles returned; session was not cancelled", st.ActiveSessions)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
