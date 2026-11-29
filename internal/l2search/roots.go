@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 )
 
 const rootsFileName = "roots.json"
@@ -16,7 +18,7 @@ type rootsFile struct {
 
 // LoadRoots reads the persisted L2 whitelist from the index directory.
 func LoadRoots(dir string) ([]string, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, rootsFileName))
+	raw, err := fsatomic.ReadFile(filepath.Join(dir, rootsFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -36,12 +38,8 @@ func SaveRoots(dir string, roots []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("l2search: create index dir: %w", err)
-	}
-	tmp := filepath.Join(dir, rootsFileName+".tmp")
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := fsatomic.WriteFile(filepath.Join(dir, rootsFileName), raw, 0o644); err != nil {
 		return fmt.Errorf("l2search: write roots: %w", err)
 	}
-	return os.Rename(tmp, filepath.Join(dir, rootsFileName))
+	return nil
 }

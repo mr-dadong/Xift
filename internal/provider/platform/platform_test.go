@@ -56,10 +56,17 @@ func TestScanSubtreeWithRoot(t *testing.T) {
 		t.Fatalf("NewDefaultProvider: %v", err)
 	}
 
+	// Multi-threaded top-down scanners (Linux) may call WriteRecord
+	// concurrently, so the collector must be synchronized — same as the
+	// StorageSegmentWriter the production path uses, and same as the
+	// collector in TestScanSubtreeBackpressure below.
+	var recsMu sync.Mutex
 	var recs []provider.ScanRecord
 	vol := provider.VolumeInfo{VolID: 1, RootPath: root, FSType: "DIR"}
 	err = p.ScanSubtreeWithRoot(context.Background(), vol, root, provider.SegmentWriterFunc(func(rec provider.ScanRecord) error {
+		recsMu.Lock()
 		recs = append(recs, rec)
+		recsMu.Unlock()
 		return nil
 	}))
 	if err != nil {
