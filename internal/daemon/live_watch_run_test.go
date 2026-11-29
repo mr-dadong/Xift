@@ -45,6 +45,18 @@ func TestDaemonRunStopsWatch(t *testing.T) {
 		t.Fatal("daemon not ready")
 	}
 
+	// Wait until the volume stream has actually started; otherwise runVolume may
+	// observe an already-cancelled context, never call Watch, and never signal
+	// watchDone (the original flake on slow CI runners).
+	select {
+	case volID := <-prov.watchStarted:
+		if volID != 1 {
+			t.Fatalf("watch started for volume %d, want 1", volID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watch goroutine did not start")
+	}
+
 	cancel()
 	select {
 	case err := <-done:
