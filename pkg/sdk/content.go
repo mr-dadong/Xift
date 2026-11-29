@@ -6,6 +6,9 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/mr-dadong/Xift/internal/query"
 )
 
 const (
@@ -27,8 +30,12 @@ func (c *Client) SearchContent(ctx context.Context, req SearchContentRequest) (*
 	if c == nil || c.ipc == nil {
 		return nil, ErrDaemonUnreachable
 	}
-	if strings.TrimSpace(req.Query) == "" {
+	trimmed := strings.TrimSpace(req.Query)
+	if trimmed == "" {
 		return nil, fmt.Errorf("sdk: content query must not be empty")
+	}
+	if utf8.RuneCountInString(trimmed) < 3 {
+		return nil, fmt.Errorf("sdk: content query must be at least 3 characters; the L2 trigram index cannot answer shorter terms")
 	}
 	if req.Limit <= 0 {
 		req.Limit = DefaultContentLimit
@@ -42,12 +49,12 @@ func (c *Client) SearchContent(ctx context.Context, req SearchContentRequest) (*
 	}
 
 	c.queryMu.Lock()
-	defer c.queryMu.Unlock()
 	found, err := c.searchFilesLocked(ctx, SearchFilesRequest{
 		Query: `content:"` + escapeDSL(req.Query) + `"`,
 		Limit: req.Limit,
 		Sort:  SortRelevance,
 	})
+	c.queryMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +88,7 @@ func (c *Client) SearchContent(ctx context.Context, req SearchContentRequest) (*
 
 func contentIndexDisabled(warnings []string) bool {
 	for _, warning := range warnings {
-		if strings.Contains(warning, "full-text search is not enabled") {
+		if warning == query.ContentDisabledWarning {
 			return true
 		}
 	}
@@ -91,8 +98,11 @@ func contentIndexDisabled(warnings []string) bool {
 // readContentMatches reads at most maxContentReadBytes from path and returns up
 // to maxMatchesPerFile matching lines. Read failures yield no matches so one
 // stale index entry cannot fail the whole search.
+// openContentFile is a test seam for the bounded snippet reads.
+var openContentFile = os.Open
+
 func readContentMatches(path, term string, contextLines int) []ContentMatch {
-	f, err := os.Open(path)
+	f, err := openContentFile(path)
 	if err != nil {
 		return nil
 	}

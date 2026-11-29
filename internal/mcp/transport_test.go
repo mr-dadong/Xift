@@ -299,15 +299,24 @@ func TestTransportsServeConcurrently(t *testing.T) {
 
 func startHTTPTestServer(t *testing.T) (*Server, string, func()) {
 	t.Helper()
+	tr, baseURL, stop := startHTTPTransport(t, nil)
+	return tr.server, baseURL, stop
+}
+
+func startHTTPTransport(t *testing.T, mutate func(*HTTPTransport)) (*HTTPTransport, string, func()) {
+	t.Helper()
 	srv := NewServer(WithBackend(&fakeBackend{}))
 	tr, err := NewHTTPTransport(srv, "127.0.0.1:0", io.Discard)
 	if err != nil {
 		t.Fatalf("NewHTTPTransport: %v", err)
 	}
+	if mutate != nil {
+		mutate(tr)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- tr.Serve(ctx) }()
-	return srv, "http://" + tr.Addr(), func() {
+	return tr, "http://" + tr.Addr(), func() {
 		cancel()
 		_ = tr.Close()
 		select {
@@ -318,6 +327,97 @@ func startHTTPTestServer(t *testing.T) (*Server, string, func()) {
 		case <-time.After(5 * time.Second):
 			t.Error("HTTP server did not stop")
 		}
+	}
+}
+
+func TestHTTPParseError(t *testing.T) {
+	_, baseURL, stop := startHTTPTestServer(t)
+	defer stop()
+	resp := postJSON(t, baseURL+"/mcp", `{`, nil, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+	body := readBody(t, resp)
+	if !strings.Contains(string(body), "-32700") {
+		t.Fatalf("body = %s, want parse error -32700", body)
+	}
+}
+
+func TestHTTPDeleteSession(t *testing.T) {
+	_, baseURL, stop := startHTTPTestServer(t)
+	defer stop()
+
+	resp := postJSON(t, baseURL+"/mcp", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, nil, "")
+	sessionID := resp.Header.Get("Mcp-Session-Id")
+	readBody(t, resp)
+	if sessionID == "" {
+		t.Fatal("no session id")
+	}
+
+	req, _ := http.NewRequest(http.MethodDelete, baseURL+"/mcp", nil)
+	req.Header.Set("Mcp-Session-Id", sessionID)
+	delResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204", delResp.StatusCode)
+	}
+
+	resp = postJSON(t, baseURL+"/mcp", `{"jsonrpc":"2.0","id":2,"method":"ping"}`, map[string]string{"Mcp-Session-Id": sessionID}, "")
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("ping after delete status = %d, want 404", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodDelete, baseURL+"/mcp", nil)
+	req.Header.Set("Mcp-Session-Id", "missing")
+	delResp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown delete status = %d, want 404", delResp.StatusCode)
+	}
+}
+
+func TestHTTPSessionLimitAndExpiry(t *testing.T) {
+	fixed := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	now := fixed
+	tr, baseURL, stop := startHTTPTransport(t, func(tr *HTTPTransport) {
+		tr.maxSessions = 2
+		tr.now = func() time.Time { return now }
+	})
+	defer stop()
+	_ = tr
+
+	initSession := func() string {
+		resp := postJSON(t, baseURL+"/mcp", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, nil, "")
+		defer resp.Body.Close()
+		return resp.Header.Get("Mcp-Session-Id")
+	}
+	id1 := initSession()
+	id2 := initSession()
+	if id1 == "" || id2 == "" || id1 == id2 {
+		t.Fatalf("session ids = %q, %q", id1, id2)
+	}
+	resp := postJSON(t, baseURL+"/mcp", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, nil, "")
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("third session status = %d, want 503", resp.StatusCode)
+	}
+
+	now = fixed.Add(31 * time.Minute)
+	id3 := initSession()
+	if id3 == "" {
+		t.Fatal("session after pruning was not created")
+	}
+	resp = postJSON(t, baseURL+"/mcp", `{"jsonrpc":"2.0","id":2,"method":"ping"}`, map[string]string{"Mcp-Session-Id": id1}, "")
+	readBody(t, resp)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expired session ping status = %d, want 404", resp.StatusCode)
 	}
 }
 

@@ -94,7 +94,7 @@ func assertPublicType(t *testing.T, typ reflect.Type, seen map[reflect.Type]bool
 	}
 }
 
-func TestErrorMapping(t *testing.T) {
+func TestRPCErrorMapping(t *testing.T) {
 	parseErr := &sdk.RPCError{Code: uint16(ipc.ErrQueryParse), Message: "unterminated quote"}
 	if !errors.Is(parseErr, sdk.ErrQueryParse) {
 		t.Fatalf("query-parse RPC error does not map to ErrQueryParse: %v", parseErr)
