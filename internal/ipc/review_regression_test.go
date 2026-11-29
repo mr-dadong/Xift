@@ -164,6 +164,41 @@ func TestReviewRegressionFrameVersionMismatchAfterHandshake(t *testing.T) {
 	}
 }
 
+// startGateBackend signals once the expected number of superseded queries has
+// reached the server, so ordering does not depend on sleep-based scheduling.
+type startGateBackend struct {
+	*QueryBackend
+	need    int
+	mu      sync.Mutex
+	started int
+	reached chan struct{}
+}
+
+func (b *startGateBackend) NewSession() SessionBackend {
+	return &startGateSession{SessionBackend: b.QueryBackend.NewSession(), gate: b}
+}
+
+type startGateSession struct {
+	SessionBackend
+	gate *startGateBackend
+}
+
+func (s *startGateSession) Start(ctx context.Context, req QueryRequest) (Result, error) {
+	if req.Text != "alpha_04999" {
+		s.gate.mu.Lock()
+		s.gate.started++
+		if s.gate.started >= s.gate.need {
+			select {
+			case <-s.gate.reached:
+			default:
+				close(s.gate.reached)
+			}
+		}
+		s.gate.mu.Unlock()
+	}
+	return s.SessionBackend.Start(ctx, req)
+}
+
 func TestReviewRegressionRapidSupersessionRealBackend(t *testing.T) {
 	dir := t.TempDir()
 	store, err := storage.Open(dir, storage.Options{DisableWALSync: true})
@@ -194,8 +229,12 @@ func TestReviewRegressionRapidSupersessionRealBackend(t *testing.T) {
 	}
 
 	qe := query.NewEngine(store)
-	backend := NewQueryBackend(store, qe)
-	_, ln := startTestServer(t, backend, ServerOptions{})
+	gate := &startGateBackend{
+		QueryBackend: NewQueryBackend(store, qe),
+		need:         9,
+		reached:      make(chan struct{}),
+	}
+	_, ln := startTestServer(t, gate, ServerOptions{})
 	c, err := ln.dial()
 	if err != nil {
 		t.Fatal(err)
@@ -206,25 +245,38 @@ func TestReviewRegressionRapidSupersessionRealBackend(t *testing.T) {
 	}
 	defer cli.Close()
 
-	// Fire 10 pipelined rapid queries; the final one ("alpha_04999") must succeed without being canceled by an older goroutine.
+	// Fire 10 pipelined rapid queries; the final one ("alpha_04999") must succeed
+	// without being canceled by an older goroutine. Wait until every older query
+	// has reached the server instead of guessing with a sleep.
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var unexpected []error
 	for i := 0; i < 9; i++ {
 		wg.Add(1)
 		go func(q string) {
 			defer wg.Done()
-			_, err := cli.QueryStart(context.Background(), q, 0, false, '/')
-			if err != nil && !IsRPCError(err, ErrCanceled) && !errors.Is(err, context.Canceled) {
-				t.Errorf("unexpected error on superseded query %q: %v", q, err)
+			_, qerr := cli.QueryStart(context.Background(), q, 0, false, '/')
+			if qerr != nil && !IsRPCError(qerr, ErrCanceled) && !errors.Is(qerr, context.Canceled) {
+				mu.Lock()
+				unexpected = append(unexpected, fmt.Errorf("%s: %w", q, qerr))
+				mu.Unlock()
 			}
 		}(fmt.Sprintf("alpha_%d", i))
 	}
-	time.Sleep(5 * time.Millisecond)
-	finalMeta, err := cli.QueryStart(context.Background(), "alpha_04999", 0, false, '/')
-	if err != nil {
-		t.Fatalf("final QueryStart failed: %v", err)
+	select {
+	case <-gate.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("older queries did not reach the server")
+	}
+	finalMeta, finalErr := cli.QueryStart(context.Background(), "alpha_04999", 0, false, '/')
+	wg.Wait()
+	for _, qerr := range unexpected {
+		t.Errorf("unexpected error on superseded query: %v", qerr)
+	}
+	if finalErr != nil {
+		t.Fatalf("final QueryStart failed: %v", finalErr)
 	}
 	if finalMeta.Total != 1 {
 		t.Fatalf("finalMeta.Total = %d, want 1", finalMeta.Total)
 	}
-	wg.Wait()
 }
