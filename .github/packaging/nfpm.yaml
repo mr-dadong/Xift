@@ -20,6 +20,14 @@ contents:
     dst: /usr/bin/xift
     file_info:
       mode: 0755
+  - src: xift-daemon
+    dst: /usr/bin/xift-daemon
+    file_info:
+      mode: 0755
+  - src: xift-ui
+    dst: /usr/bin/xift-ui
+    file_info:
+      mode: 0755
   - src: LICENSE
     dst: /usr/share/doc/xift/LICENSE
     file_info:

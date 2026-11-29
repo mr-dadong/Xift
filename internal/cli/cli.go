@@ -13,6 +13,7 @@ import (
 	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/query"
 	"github.com/mr-dadong/Xift/internal/storage"
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 // StatusOutput is the structured output of `xift status --json`.
@@ -53,6 +54,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runSearch(ctx, args[1:], stdout, stderr)
 		case "mcp":
 			return runMCP(ctx, args[1:], os.Stdin, stdout, stderr)
+		case "version":
+			return runVersion(args[1:], stdout, stderr)
+		case "--version", "-version":
+			version.Print(stdout, "xift")
+			return 0
 		case "-h", "--help", "help":
 			printUsage(stdout)
 			return 0
@@ -78,6 +84,7 @@ Usage:
   xift l2 add|remove|status           Manage the whitelisted L2 content index
   xift mcp [--transport stdio|sse|http]
                                       Serve MCP tools to local AI agents
+  xift version [--json]               Print build version, commit, and build time
 
 Query DSL examples:
   xift report 2026 ext:pdf,docx !draft
@@ -100,6 +107,28 @@ Search flags:
   --sort <field>      Sort order: relevance | name | size | mtime (default: relevance)
   --desc              Sort descending (for name/size/mtime)
   --sep <char>        Path separator (default: OS native separator)`)
+}
+
+func runVersion(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("xift version", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "output structured JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "xift version: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if *jsonOut {
+		if err := version.WriteJSON(stdout, "xift"); err != nil {
+			fmt.Fprintf(stderr, "xift version: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	version.Print(stdout, "xift")
+	return 0
 }
 
 func resolveEndpointDisplay(endpoint string) string {
