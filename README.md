@@ -137,7 +137,7 @@ flowchart TD
         Pipe["Named Pipe + DACL / Unix Socket + SO_PEERCRED"]
     end
 
-    subgraph Daemon["⚙️ xift-daemon (read-only on disk)"]
+    subgraph Daemon["⚙️ xift daemon (read-only on disk)"]
         Query["DSL Parser → Sharded Scanner → Ranker"]
         Storage["MemTable + mmap Columns (hot.col · names.col)"]
         Cold["Cold columns: sizes.col · mtimes.col"]
@@ -223,13 +223,18 @@ Grab the archive for your platform from [**Releases**](https://github.com/mr-dad
 | 🍎 macOS | ✅ `.zip` | ✅ `.zip` | portable |
 | 🐧 Linux | ✅ `.tar.gz` | ✅ `.tar.gz` | `.deb` · `.rpm` |
 
-Every archive and Linux package contains the complete product:
+Every archive and Linux package contains one program, `xift`, which carries all
+three roles: CLI search, the resident daemon (`xift daemon`) and the MyGo desktop
+UI (`xift ui`, also the zero-argument default).
 
-| Program | Purpose |
+| Invocation | Purpose |
 | :--- | :--- |
-| `xift` | command-line search, index and MCP server |
-| `xift-daemon` | resident index with live kernel file events |
-| `xift-ui` | MyGo desktop search window (Launcher / Explorer / tray) |
+| `xift` | launch the desktop UI tray host (double-click default) |
+| `xift daemon` | resident index with live kernel file events |
+| `xift index` / `xift search` / `xift mcp` | command-line indexing, search and MCP server |
+
+> **Upgrading from v0.1.0:** the `xift-daemon` and `xift-ui` executables are gone.
+> Use `xift daemon` and `xift ui` instead (no compatibility aliases).
 
 Check the build you are running (works without an index or a running daemon):
 
@@ -250,8 +255,6 @@ sudo rpm -i xift-*.x86_64.rpm
 
 ```bash
 go install github.com/mr-dadong/Xift/cmd/xift@latest
-go install github.com/mr-dadong/Xift/cmd/xift-daemon@latest
-go install github.com/mr-dadong/Xift/cmd/xift-ui@latest
 ```
 
 Source builds report `0.1.0-dev` instead of a tagged version because no release metadata is injected; only the prebuilt artifacts carry the released version.
@@ -271,6 +274,10 @@ xift report 2026 ext:pdf,docx !draft
 
 # 3. Inspect the index and the recommended storage tier
 xift status
+
+# 4. Desktop UI: double-click the executable, or run it with no arguments
+xift                    # tray host + global hotkeys
+xift ""                 # escape hatch: run an explicit empty-query search
 ```
 
 ### 🔎 Query DSL cheat sheet
@@ -309,7 +316,7 @@ xift 'content:"mutex" ext:go'   # body filter ANDed with all L1 conditions
 - An index written by an older version is renamed to `l2.v1.bak` on open and rebuilt from scratch.
 - Without a whitelist or with L2 disabled, a `content:` query returns an empty result **plus a warning** instead of silently ignoring the filter.
 - Budgets: 16 MiB L2 block cache (independent of L1), 4 GiB content-index disk cap (ingestion pauses at the cap), 4 MiB per file.
-- Enable it on the daemon with `xift-daemon --l2` (off by default; without the flag no whitelisted directory is read). With the default live watch on, whitelisted changes reach the content index within 60 s.
+- Enable it on the daemon with `xift daemon --l2` (off by default; without the flag no whitelisted directory is read). With the default live watch on, whitelisted changes reach the content index within 60 s.
 
 A volume snapshot is a portable, read-only materialization of one volume's rows
 that keeps working after the drive is unplugged:
@@ -362,7 +369,7 @@ Tools exposed by the server:
 | `search_content` | `query` (required, at least 3 characters), `limit` 1–50, `context_lines` 0–5 | path plus matching line numbers and snippets |
 | `get_recent_files` | `limit` 1–100, `days` 1–3650, optional `path` prefix | newest-first file rows |
 
-`search_content` needs the daemon's L2 index: start `xift-daemon --l2` and add a
+`search_content` needs the daemon's L2 index: start `xift daemon --l2` and add a
 root with `xift l2 add <dir>`. Snippets are read from the original file (at most
 1 MiB and 5 matches per file), so the MCP process must be able to read the
 matched files. If the daemon is not running, the server still starts and tool
@@ -401,18 +408,20 @@ res, err := client.SearchFiles(ctx, sdk.SearchFilesRequest{
 one client are serialized because the daemon allows one active session per
 connection; `Status` and other stateless calls stay parallel.
 
-### 🖥️ Desktop UI (`xift-ui`)
+### 🖥️ Desktop UI (`xift ui`)
 
-Start the daemon first, then launch the unprivileged native GPU UI:
+Start the daemon first, then launch the unprivileged native GPU UI — either by
+double-clicking the executable (no arguments) or with the explicit role:
 
 ```bash
 # 1. Start the local read-only daemon
-xift-daemon             # live watch on by default; --watch=false for a static index
+xift daemon             # live watch on by default; --watch=false for a static index
 
 # 2. Launch the desktop search UI (Launcher + Explorer + Tray)
-xift-ui                 # starts in Launcher mode (default)
-xift-ui -mode explorer  # starts in multi-column Explorer mode
-xift-ui -mode tray      # starts resident in the system tray
+xift                    # tray host, Launcher window (same as a double-click)
+xift ui                 # explicit role, starts in Launcher mode
+xift ui -mode explorer  # starts in multi-column Explorer mode
+xift ui -mode tray      # starts resident in the system tray
 ```
 
 | Binding | Action |
@@ -447,7 +456,7 @@ xift --daemon ext:go --limit 50                      # query the running daemon 
 
 ```text
 --data-dir <dir>    Index data directory (default: $XIFT_DATA_DIR or user cache dir)
---daemon            Query running xift-daemon over secure local IPC (no local fallback)
+--daemon            Query the running xift daemon over secure local IPC (no local fallback)
 --endpoint <addr>   Override Daemon IPC endpoint (used with --daemon)
 --json              Output structured JSON result
 --jsonl             Output newline-delimited JSON (one item per line)
@@ -501,19 +510,19 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 5
 ```text
 Xift/
 ├── cmd/
-│   ├── xift/              # CLI
+│   ├── xift/              # single product binary: CLI + `daemon` + `ui` roles
 │   ├── xift-bench/        # synthetic Tier 2 benchmark (build/disk/latency/RSS)
-│   ├── xift-daemon/       # background indexing daemon
-│   └── xift-ui/           # MyGo native desktop UI (Launcher + Explorer)
+│   ├── xift-mft-spike/    # MFT scanner spike, not shipped
+│   └── xift-ui-spike/     # MyGo UI spike, not shipped
 ├── internal/
 │   ├── filter/            # 3-level pruning & dependency folding
 │   ├── storage/           # columnar hot/cold storage, mmap, MemTable, WAL
 │   ├── provider/          # Pure Go FS collectors (windows / darwin / linux) + 150 ms batcher
 │   ├── query/             # DSL lexer/parser, sharded scanner, ranking, sessions
 │   ├── ipc/               # secure local IPC & viewport RPC
-│   ├── daemon/            # daemon lifecycle
-│   ├── cli/               # CLI implementation
-│   └── ui/                # MyGo native UI
+│   ├── daemon/            # daemon lifecycle + `xift daemon` entry
+│   ├── cli/               # CLI implementation & role dispatch
+│   └── ui/                # MyGo native UI + `xift ui` entry
 └── assets/icons/          # app & tray icons
 ```
 

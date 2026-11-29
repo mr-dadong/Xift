@@ -149,7 +149,7 @@ flowchart TD
         Pipe["Named Pipe + DACL / Unix Socket + SO_PEERCRED"]
     end
 
-    subgraph Daemon["⚙️ xift-daemon（磁盘只读）"]
+    subgraph Daemon["⚙️ xift daemon（磁盘只读）"]
         Query["DSL 解析 → 多核分片扫描 → 排序"]
         Storage["MemTable + mmap 热列 (hot.col · names.col)"]
         Cold["冷列：sizes.col · mtimes.col"]
@@ -235,13 +235,15 @@ flowchart LR
 | 🍎 macOS | ✅ `.zip` | ✅ `.zip` | 免安装 |
 | 🐧 Linux | ✅ `.tar.gz` | ✅ `.tar.gz` | `.deb` · `.rpm` |
 
-每个压缩包与 Linux 安装包都包含完整产品：
+每个压缩包与 Linux 安装包都只含一个程序 `xift`，它承载三种角色：CLI 检索、常驻 daemon（`xift daemon`）与 MyGo 桌面 UI（`xift ui`，也是零参默认行为）。
 
-| 程序 | 用途 |
+| 调用方式 | 用途 |
 | :--- | :--- |
-| `xift` | 命令行检索、索引管理与 MCP Server |
-| `xift-daemon` | 常驻索引，接收内核实时文件事件 |
-| `xift-ui` | MyGo 桌面搜索窗（Launcher / Explorer / 托盘） |
+| `xift` | 启动桌面 UI 托盘宿主（双击默认行为） |
+| `xift daemon` | 常驻索引，接收内核实时文件事件 |
+| `xift index` / `xift search` / `xift mcp` | 命令行索引、检索与 MCP Server |
+
+> **从 v0.1.0 升级**：`xift-daemon` 与 `xift-ui` 独立可执行文件已不再提供，请改用 `xift daemon` 与 `xift ui`（不保留过渡别名）。
 
 查看当前构建版本（无需索引或运行中的 daemon）：
 
@@ -262,8 +264,6 @@ sudo rpm -i xift-*.x86_64.rpm
 
 ```bash
 go install github.com/mr-dadong/Xift/cmd/xift@latest
-go install github.com/mr-dadong/Xift/cmd/xift-daemon@latest
-go install github.com/mr-dadong/Xift/cmd/xift-ui@latest
 ```
 
 源码构建未注入发布元数据，版本显示为 `0.1.0-dev`；只有预编译产物携带正式版本号。
@@ -283,6 +283,10 @@ xift report 2026 ext:pdf,docx !draft
 
 # 3. 查看索引统计与推荐存储档位
 xift status
+
+# 4. 桌面 UI：双击可执行文件，或零参数启动
+xift                    # 托盘宿主 + 全局热键
+xift ""                 # 逃生口：显式执行一次空查询检索
 ```
 
 ### 🔎 查询 DSL 速查表
@@ -316,7 +320,7 @@ xift 'content:"mutex" ext:go'   # 正文条件与所有 L1 条件 AND 求交
 - `content:` 只返回文件级结果，不含行号、片段或正文高亮。
 - 被折叠/排除的路径（`node_modules`、`.git`、构建产物）与 L1 一样直接跳过。
 - 变更在 60 秒内可见（3 秒防抖）；建索引期间不阻塞任何 L1 查询。
-- 需以 `xift-daemon --l2` 显式启用（默认关闭；未启用时不读取任何白名单目录）。默认开启实时监听时，白名单内的变更在 60 秒内进入正文索引。
+- 需以 `xift daemon --l2` 显式启用（默认关闭；未启用时不读取任何白名单目录）。默认开启实时监听时，白名单内的变更在 60 秒内进入正文索引。
 - 首次索引由 daemon 自身的 L1 扫描完成，不再需要宿主注入路径解析器。
 - 旧版本写下的索引在打开时会改名为 `l2.v1.bak` 并按新格式重建。
 - 未配置白名单或 L2 未启用时，`content:` 查询返回空结果并附带明确 warning，绝不静默忽略条件。
@@ -367,7 +371,7 @@ xift mcp --transport http --addr 127.0.0.1:7331
 | `search_content` | `query`（必填，至少 3 个字符）、`limit` 1–50、`context_lines` 0–5 | 路径、命中行号与片段 |
 | `get_recent_files` | `limit` 1–100、`days` 1–3650、可选 `path` 前缀 | 按修改时间倒序的文件行 |
 
-`search_content` 依赖 daemon 的 L2 索引：以 `xift-daemon --l2` 启动，并用
+`search_content` 依赖 daemon 的 L2 索引：以 `xift daemon --l2` 启动，并用
 `xift l2 add <dir>` 加入白名单。片段由原文件读取（单文件最多 1 MiB、5 处命中），
 因此运行 MCP 的进程需能读取命中文件。daemon 未运行时服务仍可启动，工具调用会返回
 带端点信息的错误。
@@ -404,18 +408,19 @@ res, err := client.SearchFiles(ctx, sdk.SearchFilesRequest{
 `SearchFiles` 会自动按视口翻页。由于 daemon 每条连接只允许一个活动会话，同一客户端的
 查询调用会串行执行；`Status` 等无状态调用仍可并行。
 
-### 🖥️ 桌面 UI（`xift-ui`）
+### 🖥️ 桌面 UI（`xift ui`）
 
-先启动本地只读守护进程，再以普通用户权限启动原生 GPU 桌面 UI：
+先启动本地只读守护进程，再以普通用户权限启动原生 GPU 桌面 UI —— 双击可执行文件（零参数）或显式指定角色：
 
 ```bash
 # 1. 启动本地只读守护进程
-xift-daemon             # 默认开启实时监听；--watch=false 使用静态索引
+xift daemon             # 默认开启实时监听；--watch=false 使用静态索引
 
 # 2. 启动桌面搜索 UI（Launcher 快搜窗 + Explorer 主窗 + 系统托盘）
-xift-ui                 # 默认以 Launcher 快搜窗启动
-xift-ui -mode explorer  # 以四列 Explorer 主窗启动
-xift-ui -mode tray      # 仅驻留系统托盘，按需唤起
+xift                    # 托盘宿主 + Launcher 快搜窗（等同双击）
+xift ui                 # 显式角色，默认以 Launcher 快搜窗启动
+xift ui -mode explorer  # 以四列 Explorer 主窗启动
+xift ui -mode tray      # 仅驻留系统托盘，按需唤起
 ```
 
 | 快捷键 | 操作 |
@@ -450,7 +455,7 @@ xift --daemon ext:go --limit 50                      # 通过 IPC 查询运行�
 
 ```text
 --data-dir <dir>    索引数据目录（默认：$XIFT_DATA_DIR 或用户缓存目录）
---daemon            通过本地安全 IPC 查询运行中的 xift-daemon（不回退本地）
+--daemon            通过本地安全 IPC 查询运行中的 xift daemon（不回退本地）
 --endpoint <addr>   覆盖 Daemon IPC 端点（配合 --daemon）
 --json              输出结构化 JSON
 --jsonl             输出逐行 JSON（每行一条）
@@ -504,19 +509,19 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 5
 ```text
 Xift/
 ├── cmd/
-│   ├── xift/              # 命令行
+│   ├── xift/              # 单一产品二进制：CLI + `daemon` + `ui` 三角色
 │   ├── xift-bench/        # Tier 2 合成压测（构建/磁盘/延迟/RSS）
-│   ├── xift-daemon/       # 后台索引守护进程
-│   └── xift-ui/           # MyGo 原生桌面 UI（Launcher + Explorer）
+│   ├── xift-mft-spike/    # MFT 扫描探针，不随发布
+│   └── xift-ui-spike/     # MyGo UI 探针，不随发布
 ├── internal/
 │   ├── filter/            # 三级剪枝与依赖折叠
 │   ├── storage/           # 列式热冷存储、mmap、MemTable、WAL
 │   ├── provider/          # Pure Go 三端采集器 + 150 ms 批处理
 │   ├── query/             # DSL 解析、分片扫描、排序、会话
 │   ├── ipc/               # 本地安全 IPC 与视口 RPC
-│   ├── daemon/            # 守护进程生命周期
-│   ├── cli/               # 命令行实现
-│   └── ui/                # MyGo 原生 UI
+│   ├── daemon/            # 守护进程生命周期 + `xift daemon` 入口
+│   ├── cli/               # 命令行实现与角色分发
+│   └── ui/                # MyGo 原生 UI + `xift ui` 入口
 └── assets/icons/          # 应用与托盘图标
 ```
 

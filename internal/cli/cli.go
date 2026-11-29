@@ -10,10 +10,20 @@ import (
 	"os"
 	"strings"
 
+	"github.com/mr-dadong/Xift/internal/daemon"
 	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/query"
 	"github.com/mr-dadong/Xift/internal/storage"
+	"github.com/mr-dadong/Xift/internal/ui"
 	"github.com/mr-dadong/Xift/internal/version"
+)
+
+// daemonEntry and uiEntry are the unified binary's non-CLI roles. They are
+// package variables so dispatch can be asserted without starting a daemon
+// server, a tray host or a GPU window.
+var (
+	daemonEntry = daemon.RunMain
+	uiEntry     = ui.RunMain
 )
 
 // StatusOutput is the structured output of `xift status --json`.
@@ -40,29 +50,36 @@ type DaemonStatusOutput struct {
 
 // Run executes the xift CLI with the given arguments and IO streams, returning a process exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 {
-		switch args[0] {
-		case "index":
-			return runIndex(ctx, args[1:], stdout, stderr)
-		case "status":
-			return runStatus(ctx, args[1:], stdout, stderr)
-		case "snapshot":
-			return runSnapshot(ctx, args[1:], stdout, stderr)
-		case "l2":
-			return runL2(ctx, args[1:], stdout, stderr)
-		case "search":
-			return runSearch(ctx, args[1:], stdout, stderr)
-		case "mcp":
-			return runMCP(ctx, args[1:], os.Stdin, stdout, stderr)
-		case "version":
-			return runVersion(args[1:], stdout, stderr)
-		case "--version", "-version":
-			version.Print(stdout, "xift")
-			return 0
-		case "-h", "--help", "help":
-			printUsage(stdout)
-			return 0
-		}
+	// Zero arguments means "launch the desktop UI" (double-click semantics).
+	// An explicit empty query is still reachable as `xift ""`.
+	if len(args) == 0 {
+		return uiEntry(nil, stdout, stderr)
+	}
+	switch args[0] {
+	case "daemon":
+		return daemonEntry(ctx, args[1:], stdout, stderr)
+	case "ui":
+		return uiEntry(args[1:], stdout, stderr)
+	case "index":
+		return runIndex(ctx, args[1:], stdout, stderr)
+	case "status":
+		return runStatus(ctx, args[1:], stdout, stderr)
+	case "snapshot":
+		return runSnapshot(ctx, args[1:], stdout, stderr)
+	case "l2":
+		return runL2(ctx, args[1:], stdout, stderr)
+	case "search":
+		return runSearch(ctx, args[1:], stdout, stderr)
+	case "mcp":
+		return runMCP(ctx, args[1:], os.Stdin, stdout, stderr)
+	case "version":
+		return runVersion(args[1:], stdout, stderr)
+	case "--version", "-version":
+		version.Print(stdout, "xift")
+		return 0
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
 	}
 	return runSearch(ctx, args, stdout, stderr)
 }
@@ -75,9 +92,12 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `xift - Cross-platform blazing-fast file search CLI
 
 Usage:
+  xift                                Launch the desktop UI (tray host; double-click default)
   xift [search flags] <query...>      Search indexed files (default command)
+  xift daemon [flags]                 Run the background daemon over secure local IPC
+  xift ui [flags]                     Run the desktop UI role explicitly
   xift index [flags] [dir...]         Build/update read-only local Tier 1 index
-                                      (Note: do not run xift index while xift-daemon is running)
+                                      (Note: do not run xift index while the daemon is running)
   xift status [flags]                 Display index or Daemon statistics
   xift snapshot export|import|list|remove
                                       Export/import/mount read-only volume snapshots
@@ -86,6 +106,12 @@ Usage:
                                       Serve MCP tools to local AI agents
   xift version [--json]               Print build version, commit, and build time
   xift --version                      Print build version (same as xift version)
+
+Daemon flags (after the daemon subcommand):
+  --data-dir <dir>    Index data directory
+  --endpoint <addr>   Override the per-user IPC endpoint
+  --l2                Enable the whitelisted L2 content index
+  --watch             Deliver live kernel file events (default: true)
 
 Query DSL examples:
   xift report 2026 ext:pdf,docx !draft
@@ -97,7 +123,7 @@ Query DSL examples:
 
 Search flags:
   --data-dir <dir>    Index data directory (default: $XIFT_DATA_DIR or user cache dir)
-  --daemon            Query running xift-daemon over secure local IPC (no local fallback)
+  --daemon            Query the running daemon over secure local IPC (no local fallback)
   --endpoint <addr>   Override Daemon IPC endpoint (used with --daemon)
   --json              Output structured JSON result
   --jsonl             Output newline-delimited JSON (one item per line)
@@ -165,7 +191,7 @@ func runSearch(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	)
 
 	fs.StringVar(&dataDir, "data-dir", defaultDataDir(), "index data directory")
-	fs.BoolVar(&useDaemon, "daemon", false, "query running xift-daemon over IPC")
+	fs.BoolVar(&useDaemon, "daemon", false, "query the running daemon over IPC")
 	fs.StringVar(&endpoint, "endpoint", "", "override Daemon IPC endpoint")
 	fs.BoolVar(&asJSON, "json", false, "output structured JSON")
 	fs.BoolVar(&asJSONL, "jsonl", false, "output newline-delimited JSON")
@@ -392,7 +418,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		asJSON    bool
 	)
 	fs.StringVar(&dataDir, "data-dir", defaultDataDir(), "index data directory")
-	fs.BoolVar(&useDaemon, "daemon", false, "query running xift-daemon status over IPC")
+	fs.BoolVar(&useDaemon, "daemon", false, "query the running daemon status over IPC")
 	fs.StringVar(&endpoint, "endpoint", "", "override Daemon IPC endpoint")
 	fs.BoolVar(&asJSON, "json", false, "output JSON")
 
