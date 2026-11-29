@@ -85,6 +85,7 @@ Usage:
   xift mcp [--transport stdio|sse|http]
                                       Serve MCP tools to local AI agents
   xift version [--json]               Print build version, commit, and build time
+  xift --version                      Print build version (same as xift version)
 
 Query DSL examples:
   xift report 2026 ext:pdf,docx !draft
@@ -114,6 +115,9 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output structured JSON")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
 		return 2
 	}
 	if fs.NArg() > 0 {
