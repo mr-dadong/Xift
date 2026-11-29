@@ -18,7 +18,7 @@ type rootsFile struct {
 
 // LoadRoots reads the persisted L2 whitelist from the index directory.
 func LoadRoots(dir string) ([]string, error) {
-	raw, err := fsatomic.ReadFile(filepath.Join(dir, rootsFileName))
+	raw, err := fsatomic.ReadFileStable(filepath.Join(dir, rootsFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

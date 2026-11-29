@@ -33,6 +33,7 @@ func TestAtomicPersistManifestConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	var writeErrs, readErrs atomic.Int64
 	var lastWrite atomic.Int64
+	lastWrite.Store(1) // seed manifest
 
 	wg.Add(1)
 	go func() { // daemon writing the MANIFEST

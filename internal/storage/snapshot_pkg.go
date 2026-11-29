@@ -232,7 +232,7 @@ func collectPackageFiles(dir string) ([]SnapshotFile, error) {
 
 // readSnapshotPackage loads and validates snapshot.json plus every listed file.
 func readSnapshotPackage(dir string) (SnapshotPackage, error) {
-	raw, err := fsatomic.ReadFile(filepath.Join(dir, SnapshotManifestName))
+	raw, err := fsatomic.ReadFileStable(filepath.Join(dir, SnapshotManifestName))
 	if err != nil {
 		return SnapshotPackage{}, fmt.Errorf("storage: read snapshot package: %w", err)
 	}

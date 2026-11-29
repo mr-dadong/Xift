@@ -37,7 +37,7 @@ func NewExtPool() *ExtPool {
 
 // LoadExtPool loads ext.pool from path. If path does not exist, an empty pool is returned.
 func LoadExtPool(path string) (*ExtPool, error) {
-	raw, err := fsatomic.ReadFile(path)
+	raw, err := fsatomic.ReadFileStable(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return NewExtPool(), nil

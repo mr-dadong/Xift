@@ -337,7 +337,7 @@ func (e *RuleEngine) LoadUserRules(path string) error {
 	e.persistMu.Lock()
 	defer e.persistMu.Unlock()
 
-	raw, err := fsatomic.ReadFile(path)
+	raw, err := fsatomic.ReadFileStable(path)
 	if err != nil {
 		return fmt.Errorf("filter: read rules file: %w", err)
 	}

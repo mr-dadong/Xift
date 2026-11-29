@@ -104,7 +104,7 @@ func OpenStore(dir string, cache *lsm.BlockCache) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dir: dir, cache: cache, diskCap: DefaultDiskCapBytes}
-	raw, err := fsatomic.ReadFile(filepath.Join(dir, "MANIFEST"))
+	raw, err := fsatomic.ReadFileStable(filepath.Join(dir, "MANIFEST"))
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil, err

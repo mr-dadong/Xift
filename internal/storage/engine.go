@@ -173,7 +173,7 @@ func (e *Engine) backupManifestBeforeTier2Upgrade(next *Manifest) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	raw, err := fsatomic.ReadFile(path)
+	raw, err := fsatomic.ReadFileStable(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil // fresh index: nothing to preserve

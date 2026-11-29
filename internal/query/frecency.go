@@ -72,7 +72,7 @@ func OpenFrecencyStore(filePath string, opts FrecencyOptions) (*FrecencyStore, e
 		entries:    make(map[uint64]frecencyEntry),
 	}
 	if filePath != "" {
-		data, err := fsatomic.ReadFile(filePath)
+		data, err := fsatomic.ReadFileStable(filePath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("query: read frecency db %q: %w", filePath, err)
 		}

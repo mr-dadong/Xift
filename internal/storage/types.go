@@ -171,5 +171,8 @@ func crc32c(data []byte) uint32 {
 }
 
 func atomicWriteFile(path string, data []byte) error {
-	return fsatomic.WriteFileSync(path, data, 0o644)
+	if err := fsatomic.WriteFileSync(path, data, 0o600); err != nil {
+		return fmt.Errorf("atomic write %s: %w", path, err)
+	}
+	return nil
 }
