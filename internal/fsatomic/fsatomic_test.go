@@ -1,0 +1,184 @@
+package fsatomic
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// errFakeTransient is a sentinel the tests classify as transient by
+// overriding isTransientFn, keeping retry behavior deterministic on every
+// platform instead of depending on real sharing conflicts.
+var errFakeTransient = errors.New("fake transient conflict")
+
+type hookState struct {
+	rename      func(string, string) error
+	readFile    func(string) ([]byte, error)
+	sleep       func(time.Duration)
+	isTransient func(error) bool
+	budget      time.Duration
+}
+
+// overrideHooks swaps the package hooks for deterministic tests and restores
+// them on cleanup. The fake classifier matches only errFakeTransient, so
+// unrelated injected errors fail fast.
+func overrideHooks(t *testing.T) {
+	t.Helper()
+	saved := hookState{renameFn, readFileFn, sleepFn, isTransientFn, retryBudget}
+	t.Cleanup(func() {
+		renameFn = saved.rename
+		readFileFn = saved.readFile
+		sleepFn = saved.sleep
+		isTransientFn = saved.isTransient
+		retryBudget = saved.budget
+	})
+	sleepFn = func(time.Duration) {}
+	isTransientFn = func(err error) bool { return errors.Is(err, errFakeTransient) }
+	retryBudget = 50 * time.Millisecond
+}
+
+func TestWriteFileRetriesTransientRename(t *testing.T) {
+	overrideHooks(t)
+	dir := filepath.Join(t.TempDir(), "nested")
+	path := filepath.Join(dir, "stats.json")
+
+	calls := 0
+	renameFn = func(oldname, newname string) error {
+		calls++
+		if calls <= 2 {
+			return errFakeTransient
+		}
+		return os.Rename(oldname, newname)
+	}
+
+	if err := WriteFile(path, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("rename calls = %d, want 3 (two transient failures retried)", calls)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tmp file must not remain after success: %v", err)
+	}
+}
+
+func TestWriteFileGivesUpAfterBudget(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "stats.json")
+
+	renameFn = func(oldname, newname string) error { return errFakeTransient }
+
+	err := WriteFile(path, []byte("x"), 0o644)
+	if !errors.Is(err, errFakeTransient) {
+		t.Fatalf("err = %v, want errFakeTransient", err)
+	}
+	if _, serr := os.Stat(path); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("target must not exist after failed write: %v", serr)
+	}
+	if _, serr := os.Stat(path + ".tmp"); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("tmp file must be removed after failed write: %v", serr)
+	}
+}
+
+func TestWriteFileNonTransientFailFast(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "stats.json")
+
+	permErr := errors.New("permanent failure")
+	calls := 0
+	renameFn = func(oldname, newname string) error {
+		calls++
+		return permErr
+	}
+
+	err := WriteFile(path, []byte("x"), 0o644)
+	if !errors.Is(err, permErr) {
+		t.Fatalf("err = %v, want permErr", err)
+	}
+	if calls != 1 {
+		t.Fatalf("rename calls = %d, want 1 (non-transient errors must not retry)", calls)
+	}
+}
+
+func TestWriteFileCreatesParentDir(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "a", "b", "stats.json")
+
+	if err := WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "x" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+}
+
+func TestWriteFileReplacesExisting(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "stats.json")
+
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(path, []byte("new"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "new" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+}
+
+func TestReadFileRetriesTransientOpen(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "stats.json")
+	if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	real := os.ReadFile
+	calls := 0
+	readFileFn = func(name string) ([]byte, error) {
+		calls++
+		if calls <= 2 {
+			return nil, errFakeTransient
+		}
+		return real(name)
+	}
+
+	got, err := ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("content = %q", got)
+	}
+	if calls != 3 {
+		t.Fatalf("read calls = %d, want 3 (two transient failures retried)", calls)
+	}
+}
+
+func TestReadFileMissingPassthrough(t *testing.T) {
+	overrideHooks(t)
+
+	real := os.ReadFile
+	calls := 0
+	readFileFn = func(name string) ([]byte, error) {
+		calls++
+		return real(name)
+	}
+
+	_, err := ReadFile(filepath.Join(t.TempDir(), "absent.json"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist", err)
+	}
+	if calls != 1 {
+		t.Fatalf("read calls = %d, want 1 (missing files must not retry)", calls)
+	}
+}
