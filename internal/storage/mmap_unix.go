@@ -71,10 +71,3 @@ func (r *mmapRegion) Close() error {
 	}
 	return firstErr
 }
-
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-}

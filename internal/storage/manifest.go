@@ -7,6 +7,8 @@ import (
 	"math"
 	"os"
 	"slices"
+
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 )
 
 const (
@@ -90,7 +92,7 @@ func (m *Manifest) GetVolumeCursor(volID uint16) (VolumeCursor, bool) {
 // LoadManifest reads and verifies MANIFEST from path.
 // If the file does not exist, it returns (NewManifest(), false, nil).
 func LoadManifest(path string) (*Manifest, bool, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := fsatomic.ReadFileStable(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return NewManifest(), false, nil

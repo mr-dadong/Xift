@@ -7,11 +7,12 @@ import (
 	"hash/fnv"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 )
 
 const (
@@ -71,7 +72,7 @@ func OpenFrecencyStore(filePath string, opts FrecencyOptions) (*FrecencyStore, e
 		entries:    make(map[uint64]frecencyEntry),
 	}
 	if filePath != "" {
-		data, err := os.ReadFile(filePath)
+		data, err := fsatomic.ReadFileStable(filePath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("query: read frecency db %q: %w", filePath, err)
 		}
@@ -200,32 +201,8 @@ func (f *FrecencyStore) Save() error {
 		return fmt.Errorf("query: marshal frecency db: %w", err)
 	}
 
-	dir := filepath.Dir(f.filePath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("query: mkdir frecency dir: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, "frecency-*.tmp")
-	if err != nil {
-		return fmt.Errorf("query: create temp frecency db: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(payload); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("query: write temp frecency db: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("query: sync temp frecency db: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("query: close temp frecency db: %w", err)
-	}
-	if err := os.Rename(tmpPath, f.filePath); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("query: rename frecency db: %w", err)
+	if err := fsatomic.WriteFileSync(f.filePath, payload, 0o600); err != nil {
+		return fmt.Errorf("query: write frecency db %q: %w", f.filePath, err)
 	}
 
 	f.mu.Lock()
