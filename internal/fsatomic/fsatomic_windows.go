@@ -113,6 +113,11 @@ var (
 
 	// posixRenameState: 0 = unknown, 1 = supported, 2 = unsupported.
 	posixRenameState atomic.Int32
+
+	// posixRenameFn is the preferred replace primitive. Tests replace it to
+	// assert the degradation path on hosts whose filters reject it; production
+	// always points at posixRename.
+	posixRenameFn = posixRename
 )
 
 type ntStatusError struct{ status uintptr }
@@ -133,13 +138,15 @@ type ioStatusBlock struct{ Status, Info uintptr }
 // defaultRename atomically replaces newpath with oldpath. For
 // same-directory renames it uses POSIX-semantics rename so concurrent
 // fsatomic readers never block the replace; cross-directory renames and
-// systems without the API fall back to os.Rename.
+// paths without a usable POSIX replace degrade through plainReplace.
 func defaultRename(oldpath, newpath string) error {
-	if filepath.Dir(oldpath) != filepath.Dir(newpath) ||
-		posixRenameState.Load() == 2 {
+	if filepath.Dir(oldpath) != filepath.Dir(newpath) {
 		return os.Rename(oldpath, newpath)
 	}
-	err := posixRename(oldpath, newpath)
+	if posixRenameState.Load() == 2 {
+		return plainReplace(oldpath, newpath)
+	}
+	err := posixRenameFn(oldpath, newpath)
 	if err == nil {
 		posixRenameState.Store(1)
 		return nil
@@ -148,11 +155,56 @@ func defaultRename(oldpath, newpath string) error {
 	if errors.As(err, &nerr) && isUnsupportedRenameStatus(nerr.status) {
 		// The API is unavailable or rejects our request structurally
 		// (old build, unexpected flag handling): stop trying it for the
-		// rest of the process and fall back to os.Rename + retry.
+		// rest of the process and degrade for every later replace.
 		posixRenameState.Store(2)
-		return os.Rename(oldpath, newpath)
+		return plainReplace(oldpath, newpath)
+	}
+	if isAccessDenied(err) {
+		// Some file-system filters (AV real-time scanners, security drivers)
+		// reject the POSIX-semantics flag outright while allowing plain
+		// renames on the very same file. Degrade for this call instead of
+		// failing the write; the state is deliberately left untouched because
+		// the rejection may be per-file rather than per-process.
+		return plainReplace(oldpath, newpath)
 	}
 	return err
+}
+
+// plainReplace publishes oldpath under newpath without the POSIX-semantics
+// primitive. A direct rename is tried first; when the target is held by a
+// concurrent reader, MoveFileEx is rejected even for handles opened with
+// FILE_SHARE_DELETE, so the held target is renamed aside first and the new
+// file takes the freed name. Readers therefore observe either the complete
+// old content (through their handle on the aside copy) or the complete new
+// content, plus a brief absence of the target name that ReadFileStable
+// already tolerates.
+func plainReplace(oldpath, newpath string) error {
+	err := os.Rename(oldpath, newpath)
+	if err == nil || !isAccessDenied(err) {
+		return err
+	}
+
+	// The target is in use: free its name, then publish under it.
+	aside := oldpath + ".aside"
+	if rerr := os.Rename(newpath, aside); rerr != nil {
+		return fmt.Errorf("rename held target aside: %w", rerr)
+	}
+	if rerr := os.Rename(oldpath, newpath); rerr != nil {
+		// Restore the target so the caller's retry loop sees the original state.
+		_ = os.Rename(aside, newpath)
+		return fmt.Errorf("publish replacement after aside: %w", rerr)
+	}
+	// Best effort: a reader holding the old file without FILE_SHARE_DELETE keeps
+	// this recognizable leftover until it closes; later writes use fresh names.
+	_ = os.Remove(aside)
+	return nil
+}
+
+// isAccessDenied reports whether err carries ERROR_ACCESS_DENIED, the status a
+// filter driver returns when it refuses the POSIX-semantics replace.
+func isAccessDenied(err error) bool {
+	var errno syscall.Errno
+	return errors.As(err, &errno) && errno == syscall.ERROR_ACCESS_DENIED
 }
 
 // isUnsupportedRenameStatus reports NTSTATUS codes meaning the

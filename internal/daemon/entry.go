@@ -1,0 +1,119 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/mr-dadong/Xift/internal/filter"
+	"github.com/mr-dadong/Xift/internal/provider"
+	"github.com/mr-dadong/Xift/internal/provider/platform"
+	"github.com/mr-dadong/Xift/internal/storage"
+	"github.com/mr-dadong/Xift/internal/version"
+)
+
+// newProvider opens the platform read-only scan provider. Tests replace it to
+// exercise the unsupported-platform path.
+var newProvider = func(pruner *filter.Pruner) (provider.FSProvider, error) {
+	return platform.NewDefaultProvider(pruner, provider.Options{})
+}
+
+// runDaemon starts the daemon server. Tests replace it to assert the assembled
+// configuration without binding a real endpoint.
+var runDaemon = Run
+
+// RunMain runs the `xift daemon` role of the unified binary and returns a
+// process exit code. It owns the daemon flag surface, the configuration
+// assembly and the signal-driven startup, so the top-level CLI can route
+// `xift daemon [flags]` here without duplicating any of it.
+func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var (
+		dataDir     string
+		endpoint    string
+		enableL2    bool
+		enableWatch bool
+		showVersion bool
+	)
+	fs := flag.NewFlagSet("xift daemon", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&dataDir, "data-dir", storage.DefaultDataDir(), "index data directory")
+	fs.StringVar(&endpoint, "endpoint", "", "IPC endpoint override (default: per-user local endpoint)")
+	fs.BoolVar(&enableL2, "l2", false, "enable the whitelisted L2 content index")
+	fs.BoolVar(&enableWatch, "watch", true, "deliver live kernel file events to the index")
+	fs.BoolVar(&showVersion, "version", false, "print build version and exit")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if showVersion {
+		version.Print(stdout, "xift")
+		return 0
+	}
+
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := daemonConfig(ctx, dataDir, endpoint, enableL2, enableWatch)
+	if err != nil {
+		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
+		return 1
+	}
+	if err := runDaemon(ctx, cfg); err != nil {
+		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// daemonConfig assembles the daemon configuration. When L2 is enabled it loads
+// the same pruning rules as `xift index`, enumerates volumes, and wires the
+// content-index scanner; otherwise no provider is created and no user file is
+// touched.
+func daemonConfig(ctx context.Context, dataDir, endpoint string, enableL2, enableWatch bool) (Config, error) {
+	cfg := Config{DataDir: dataDir, Endpoint: endpoint}
+	if !enableL2 && !enableWatch {
+		return cfg, nil
+	}
+	if dataDir == "" {
+		dataDir = storage.DefaultDataDir()
+		cfg.DataDir = dataDir
+	}
+	rules := filter.DefaultRuleEngine()
+	rulesPath := filepath.Join(dataDir, "index", "rules.json")
+	if err := rules.LoadUserRules(rulesPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Config{}, fmt.Errorf("load pruning rules: %w", err)
+	}
+	prov, err := newProvider(filter.NewPruner(rules, nil))
+	if err != nil {
+		if enableL2 {
+			return Config{}, fmt.Errorf("initialize platform provider: %w", err)
+		}
+		// Watch-only installs keep serving the static index when the platform
+		// has no native provider.
+		cfg.Watch = &WatchConfig{Enabled: false}
+		return cfg, nil
+	}
+	vols, err := prov.EnumerateVolumes(ctx)
+	if err != nil {
+		if enableL2 {
+			return Config{}, fmt.Errorf("enumerate volumes: %w", err)
+		}
+		cfg.Watch = &WatchConfig{Enabled: false}
+		return cfg, nil
+	}
+	if enableL2 {
+		cfg.L2 = BuildL2ConfigFromVolumes(prov, vols)
+	}
+	if enableWatch {
+		cfg.Watch = &WatchConfig{Provider: prov, Volumes: vols, Enabled: true}
+	}
+	return cfg, nil
+}

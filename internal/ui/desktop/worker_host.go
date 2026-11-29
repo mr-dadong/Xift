@@ -350,19 +350,24 @@ func (p *execWorkerProc) Kill() error {
 	return nil
 }
 
-// NewSelfExecWorkerSpawner returns a WorkerSpawner that launches the current xift-ui
-// executable in --window-worker mode with stdin/stdout JSON-line control pipes.
+// execCommand builds the window-worker subprocess. Tests replace it to assert
+// the respawn arguments without launching a GPU window.
+var execCommand = exec.Command
+
+// NewSelfExecWorkerSpawner returns a WorkerSpawner that launches the current xift
+// executable in the `ui -window-worker` role with stdin/stdout JSON-line control
+// pipes.
 func NewSelfExecWorkerSpawner(endpoint string) WorkerSpawner {
 	return func(mode WindowMode) (WorkerProcess, error) {
 		exe, err := os.Executable()
 		if err != nil {
 			return nil, err
 		}
-		args := []string{"-window-worker", "-mode", mode.String()}
+		args := []string{"ui", "-window-worker", "-mode", mode.String()}
 		if endpoint != "" {
 			args = append(args, "-endpoint", endpoint)
 		}
-		cmd := exec.Command(exe, args...)
+		cmd := execCommand(exe, args...)
 		cmd.Stderr = os.Stderr
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
