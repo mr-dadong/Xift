@@ -278,7 +278,7 @@ func TestSearchContentTool(t *testing.T) {
 func TestRecentFilesTool(t *testing.T) {
 	backend := &fakeBackend{
 		recentRes: &sdk.RecentFilesResult{
-			Days: 7, Total: 2, Returned: 2,
+			Days: 7, Total: 2, Returned: 2, Truncated: true,
 			Rows: []sdk.FileRow{
 				{Path: "C:/src/new.go", Name: "new.go", ModTime: time.Unix(1_700_000_100, 0)},
 				{Path: "C:/src/old.go", Name: "old.go", ModTime: time.Unix(1_700_000_000, 0)},
@@ -301,15 +301,16 @@ func TestRecentFilesTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out struct {
-		Days int `json:"days"`
-		Rows []struct {
+		Days      int  `json:"days"`
+		Truncated bool `json:"truncated"`
+		Rows      []struct {
 			Name string `json:"name"`
 		} `json:"rows"`
 	}
 	if err := json.Unmarshal(call.StructuredContent, &out); err != nil {
 		t.Fatalf("decode: %v (%s)", err, call.StructuredContent)
 	}
-	if out.Days != 7 || len(out.Rows) != 2 || out.Rows[0].Name != "new.go" {
+	if out.Days != 7 || !out.Truncated || len(out.Rows) != 2 || out.Rows[0].Name != "new.go" {
 		t.Fatalf("out = %+v", out)
 	}
 

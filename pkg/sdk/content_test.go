@@ -357,3 +357,29 @@ func TestSearchContentMinimumLength(t *testing.T) {
 		t.Fatalf("three-character query = %v, want ErrContentUnavailable", err)
 	}
 }
+
+func TestSearchContentTrimsQuery(t *testing.T) {
+	dataDir := t.TempDir()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "notes.txt"), "intro\nneedle here\n")
+
+	names := seedContentIndex(t, dataDir, []seedEntry{{name: "notes.txt", mtime: time.Now()}}, root)
+	l2 := startDaemonWithL2(t, dataDir, root, names)
+	defer l2.stop()
+	waitL2Indexed(t, l2.pipeline, 1)
+	client := dialForTest(t, l2.endpoint)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	res, err := client.SearchContent(ctx, sdk.SearchContentRequest{Query: "  needle  ", Limit: 5})
+	if err != nil {
+		t.Fatalf("SearchContent: %v", err)
+	}
+	if len(res.Hits) != 1 || len(res.Hits[0].Matches) == 0 {
+		t.Fatalf("trimmed query found no hits: %+v", res.Hits)
+	}
+	if !strings.Contains(res.Hits[0].Matches[0].Snippet, "needle here") {
+		t.Fatalf("snippet = %q", res.Hits[0].Matches[0].Snippet)
+	}
+}

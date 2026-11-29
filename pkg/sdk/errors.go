@@ -85,5 +85,5 @@ func mapError(err error) error {
 	if errors.As(err, &rpcErr) {
 		return &RPCError{Code: uint16(rpcErr.Code), Message: rpcErr.Message}
 	}
-	return fmt.Errorf("%w: %v", ErrDaemonUnreachable, err)
+	return fmt.Errorf("%w: %w", ErrDaemonUnreachable, err)
 }

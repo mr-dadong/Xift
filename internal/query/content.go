@@ -5,16 +5,10 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mr-dadong/Xift/internal/storage"
-)
-
-const (
-	// ContentDisabledWarning is emitted when a content: filter cannot run because
-	// no L2 content index is configured. SDK clients compare against this value.
-	ContentDisabledWarning = "content: full-text search is not enabled (no L2 whitelist configured); content filters were ignored and the result is empty"
-	// ContentInDirWarning is emitted when content: is combined with in: scoping.
-	ContentInDirWarning = "content: full-text search is not supported together with in: scoped queries; the result is empty"
+	"github.com/mr-dadong/Xift/pkg/querymsg"
 )
 
 // ContentSearcher resolves a body substring to the L1 node IDs that contain it.
@@ -38,11 +32,11 @@ func (e *Engine) prepareContent(ctx context.Context, q *Query, plan *compiledPla
 		return false, false, nil
 	}
 	if e.content == nil {
-		q.Warnings = append(q.Warnings, ContentDisabledWarning)
+		q.Warnings = append(q.Warnings, querymsg.ContentDisabledWarning)
 		return true, false, nil
 	}
 	if len(q.InDirs) > 0 {
-		q.Warnings = append(q.Warnings, ContentInDirWarning)
+		q.Warnings = append(q.Warnings, querymsg.ContentInDirWarning)
 		return true, false, nil
 	}
 
@@ -52,6 +46,10 @@ func (e *Engine) prepareContent(ctx context.Context, q *Query, plan *compiledPla
 			continue
 		}
 		term := ca.atom.Value
+		if utf8.RuneCountInString(term) < 3 {
+			q.Warnings = append(q.Warnings, querymsg.ContentShortTermWarning)
+			return true, false, nil
+		}
 		if set, ok := sets[term]; ok {
 			ca.contentSet = set
 			continue

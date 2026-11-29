@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -278,4 +279,14 @@ func uniqueEndpoint(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "daemon.sock")
+}
+
+func TestSDKDependencyBoundary(t *testing.T) {
+	out, err := exec.Command("go", "list", "-f", `{{join .Imports "\n"}}`, ".").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	if strings.Contains(string(out), "internal/query") {
+		t.Fatalf("pkg/sdk imports the query engine directly: %s", out)
+	}
 }
