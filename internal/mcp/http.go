@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -155,11 +154,11 @@ func (t *HTTPTransport) handleStreamable(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "read body", http.StatusBadRequest)
 		return
 	}
-	var req Request
-	if err := json.Unmarshal(body, &req); err != nil {
+	req, code, msg := decodeRequest(body)
+	if code != 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write(encodeError(nil, CodeParseError, "invalid JSON: "+err.Error()))
+		_, _ = w.Write(encodeError(nil, code, msg))
 		return
 	}
 

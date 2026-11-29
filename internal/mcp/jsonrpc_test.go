@@ -79,6 +79,20 @@ func TestJSONRPC(t *testing.T) {
 		}
 	})
 
+	t.Run("well-formed non-object is invalid request", func(t *testing.T) {
+		raw, ok := sess.Handle(ctx, []byte(`[]`))
+		if !ok {
+			t.Fatal("array produced no response")
+		}
+		var resp Response
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Error == nil || resp.Error.Code != CodeInvalidRequest {
+			t.Fatalf("error = %+v, want code %d", resp.Error, CodeInvalidRequest)
+		}
+	})
+
 	t.Run("wrong jsonrpc version", func(t *testing.T) {
 		raw, _ := sess.Handle(ctx, []byte(`{"jsonrpc":"1.0","id":1,"method":"ping"}`))
 		var resp Response

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mr-dadong/Xift/internal/storage"
+	"github.com/mr-dadong/Xift/pkg/querymsg"
 )
 
 // fakeContentSearcher returns canned L1 node sets per folded term.
@@ -249,4 +250,36 @@ func TestContentFileLevelResults(t *testing.T) {
 	if res.Total != 0 {
 		t.Fatalf("content hit widened name condition: %v", namesOf(res.Items))
 	}
+}
+
+func TestShortContentTermWarning(t *testing.T) {
+	eng, _ := buildContentStorage(t)
+	fake := &fakeContentSearcher{sets: map[string][]uint32{"mutex": {2}}}
+	qe := NewEngine(eng, WithContentSearcher(fake))
+
+	res, err := qe.Search(context.Background(), `content:"go"`, SearchOptions{})
+	if err != nil {
+		t.Fatalf("Search short: %v", err)
+	}
+	if res.Total != 0 || len(res.Items) != 0 {
+		t.Fatalf("short term returned rows: %+v", res.Items)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, " "), "shorter than 3 characters") {
+		t.Fatalf("warnings = %v, want the short-term warning", res.Warnings)
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("short term reached the content searcher: %v", fake.calls)
+	}
+
+	res, err = qe.Search(context.Background(), `content:"mutex" ext:go`, SearchOptions{})
+	if err != nil {
+		t.Fatalf("Search valid: %v", err)
+	}
+	if strings.Contains(strings.Join(res.Warnings, " "), "shorter than 3 characters") {
+		t.Fatalf("valid term produced the short-term warning: %v", res.Warnings)
+	}
+	if len(fake.calls) == 0 || fake.calls[0] != "mutex" {
+		t.Fatalf("content searcher calls = %v", fake.calls)
+	}
+	_ = querymsg.ContentShortTermWarning
 }
