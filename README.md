@@ -239,8 +239,8 @@ UI (`xift ui`, also the zero-argument default).
 Check the build you are running (works without an index or a running daemon):
 
 ```bash
-xift --version          # xift version 0.1.0 (commit abc1234, built 2026-11-29T12:00:00Z)
-xift version --json     # {"name":"xift","version":"0.1.0","commit":"abc1234","build_date":"..."}
+xift --version          # xift version 0.2.0 (commit abc1234, built 2026-11-29T12:00:00Z)
+xift version --json     # {"name":"xift","version":"0.2.0","commit":"abc1234","build_date":"..."}
 ```
 
 ```bash
@@ -257,7 +257,7 @@ sudo rpm -i xift-*.x86_64.rpm
 go install github.com/mr-dadong/Xift/cmd/xift@latest
 ```
 
-Source builds report `0.1.0-dev` instead of a tagged version because no release metadata is injected; only the prebuilt artifacts carry the released version.
+Source builds report `0.2.0-dev` instead of a tagged version because no release metadata is injected; only the prebuilt artifacts carry the released version.
 
 No C toolchain needed. Ever.
 
