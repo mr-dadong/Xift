@@ -314,6 +314,74 @@ journal wrapped, that volume is rebuilt in the background while queries keep
 serving. Volume hot-plug is not detected yet — restart the daemon to pick up a
 new volume.
 
+### 🤖 AI agents: MCP server & Go SDK
+
+The daemon's index is available to local AI agents through a Model Context
+Protocol server, and to Go programs through a small typed SDK.
+
+```bash
+# stdio: the client launches the server as a child process
+xift mcp --transport stdio
+
+# local HTTP: both legacy SSE and Streamable HTTP on one loopback port
+xift mcp --transport http --addr 127.0.0.1:7331
+```
+
+Only `127.0.0.1`, `::1` and `localhost` are accepted. Requests carrying a
+non-loopback `Origin` are rejected with `403`.
+
+| Endpoint | Transport |
+| :--- | :--- |
+| `POST /mcp`, `GET /mcp` | Streamable HTTP (session id via `Mcp-Session-Id`) |
+| `GET /sse`, `POST /message?sessionId=…` | Legacy SSE |
+
+Tools exposed by the server:
+
+| Tool | Parameters | Returns |
+| :--- | :--- | :--- |
+| `search_files` | `query` (required), `limit` 1–100, `offset`, `sort`, `desc` | path, name, `is_dir`, size, mtime, score |
+| `search_content` | `query` (required), `limit` 1–50, `context_lines` 0–5 | path plus matching line numbers and snippets |
+| `get_recent_files` | `limit` 1–100, `days` 1–3650, optional `path` prefix | newest-first file rows |
+
+`search_content` needs the daemon's L2 index: start `xift-daemon --l2` and add a
+root with `xift l2 add <dir>`. Snippets are read from the original file (at most
+1 MiB and 5 matches per file), so the MCP process must be able to read the
+matched files. If the daemon is not running, the server still starts and tool
+calls return an error naming the endpoint.
+
+Example client configuration (Claude Code):
+
+```bash
+claude mcp add xift -- xift mcp --transport stdio
+```
+
+Go SDK:
+
+```go
+import (
+    "context"
+
+    "github.com/mr-dadong/Xift/pkg/sdk"
+)
+
+client, err := sdk.Dial(ctx, sdk.Options{}) // empty endpoint = per-user default
+if err != nil {
+    return err
+}
+defer client.Close()
+
+res, err := client.SearchFiles(ctx, sdk.SearchFilesRequest{
+    Query: "report ext:pdf",
+    Limit: 20,
+    Sort:  sdk.SortMTime,
+    Desc:  true,
+})
+```
+
+`SearchFiles` pages through the daemon viewport automatically. Query calls on
+one client are serialized because the daemon allows one active session per
+connection; `Status` and other stateless calls stay parallel.
+
 ### 🖥️ Desktop UI (`xift-ui`)
 
 Start the daemon first, then launch the unprivileged native GPU UI:

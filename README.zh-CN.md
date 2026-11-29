@@ -320,6 +320,71 @@ daemon 会订阅每个卷的内核变更日志，按 150ms 微批次合并写入
 300ms 即可见。每个卷的游标持久化并在重启后继续追赶；若日志已回绕，该卷会在后台
 重建，期间查询保持可用。暂不检测卷热插拔，新卷需重启 daemon 后生效。
 
+### 🤖 AI Agent：MCP Server 与 Go SDK
+
+本地 AI Agent 可通过 Model Context Protocol 服务直接检索 daemon 索引；Go 程序可通过
+类型化 SDK 调用同一套能力。
+
+```bash
+# stdio：由客户端把服务作为子进程拉起
+xift mcp --transport stdio
+
+# 本地 HTTP：同一回环端口同时提供旧版 SSE 与 Streamable HTTP
+xift mcp --transport http --addr 127.0.0.1:7331
+```
+
+仅接受 `127.0.0.1`、`::1` 与 `localhost`；携带非回环 `Origin` 的请求直接返回 `403`。
+
+| 端点 | 传输 |
+| :--- | :--- |
+| `POST /mcp`、`GET /mcp` | Streamable HTTP（会话标识经 `Mcp-Session-Id` 传递） |
+| `GET /sse`、`POST /message?sessionId=…` | 旧版 SSE |
+
+服务暴露三个工具：
+
+| 工具 | 参数 | 返回 |
+| :--- | :--- | :--- |
+| `search_files` | `query`（必填）、`limit` 1–100、`offset`、`sort`、`desc` | 路径、名称、`is_dir`、大小、修改时间、得分 |
+| `search_content` | `query`（必填）、`limit` 1–50、`context_lines` 0–5 | 路径、命中行号与片段 |
+| `get_recent_files` | `limit` 1–100、`days` 1–3650、可选 `path` 前缀 | 按修改时间倒序的文件行 |
+
+`search_content` 依赖 daemon 的 L2 索引：以 `xift-daemon --l2` 启动，并用
+`xift l2 add <dir>` 加入白名单。片段由原文件读取（单文件最多 1 MiB、5 处命中），
+因此运行 MCP 的进程需能读取命中文件。daemon 未运行时服务仍可启动，工具调用会返回
+带端点信息的错误。
+
+Claude Code 接入示例：
+
+```bash
+claude mcp add xift -- xift mcp --transport stdio
+```
+
+Go SDK：
+
+```go
+import (
+    "context"
+
+    "github.com/mr-dadong/Xift/pkg/sdk"
+)
+
+client, err := sdk.Dial(ctx, sdk.Options{}) // 空端点 = 当前用户默认端点
+if err != nil {
+    return err
+}
+defer client.Close()
+
+res, err := client.SearchFiles(ctx, sdk.SearchFilesRequest{
+    Query: "report ext:pdf",
+    Limit: 20,
+    Sort:  sdk.SortMTime,
+    Desc:  true,
+})
+```
+
+`SearchFiles` 会自动按视口翻页。由于 daemon 每条连接只允许一个活动会话，同一客户端的
+查询调用会串行执行；`Status` 等无状态调用仍可并行。
+
 ### 🖥️ 桌面 UI（`xift-ui`）
 
 先启动本地只读守护进程，再以普通用户权限启动原生 GPU 桌面 UI：
