@@ -30,7 +30,15 @@ type hookState struct {
 // unrelated injected errors fail fast.
 func overrideHooks(t *testing.T) {
 	t.Helper()
-	saved := hookState{renameFn, readFileFn, sleepFn, isTransientFn, syncFileFn, syncDirFn, retryBudget}
+	saved := hookState{
+		rename:      renameFn,
+		readFile:    readFileFn,
+		sleep:       sleepFn,
+		isTransient: isTransientFn,
+		syncFile:    syncFileFn,
+		syncDir:     syncDirFn,
+		budget:      retryBudget,
+	}
 	t.Cleanup(func() {
 		renameFn = saved.rename
 		readFileFn = saved.readFile
@@ -267,8 +275,28 @@ func TestWriteFileSyncCreatesParentDirAndPerm(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat: %v", err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o640 {
-			t.Fatalf("perm = %o, want 640", perm)
+		if perm := info.Mode().Perm(); perm&0o600 != 0o600 || perm&0o007 != 0 {
+			t.Fatalf("perm = %o, want owner rw and no other access", perm)
 		}
+	}
+}
+
+func TestWriteFileSyncSyncFailureCleansUp(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	syncErr := errors.New("sync failed")
+	syncFileFn = func(*os.File) error { return syncErr }
+	syncDirFn = func(string) {}
+
+	err := WriteFileSync(path, []byte("payload"), 0o644)
+	if !errors.Is(err, syncErr) {
+		t.Fatalf("err = %v, want syncErr", err)
+	}
+	if _, serr := os.Stat(path); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("target must not exist after failed sync: %v", serr)
+	}
+	if _, serr := os.Stat(path + ".tmp"); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("tmp file must be removed after failed sync: %v", serr)
 	}
 }

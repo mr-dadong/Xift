@@ -1136,5 +1136,8 @@ func decodeClassRune(pattern string, pos int) (rune, int) {
 }
 
 func atomicWriteFile(path string, data []byte) error {
-	return fsatomic.WriteFileSync(path, data, 0o644)
+	if err := fsatomic.WriteFileSync(path, data, 0o600); err != nil {
+		return fmt.Errorf("filter: persist rules file %s: %w", path, err)
+	}
+	return nil
 }

@@ -2,12 +2,13 @@
 // tolerate concurrent readers and writers on every platform.
 //
 // Concurrency contract: ReadFile is safe under any concurrency. WriteFile
-// and WriteFileSync assume a single writer per path — concurrent writers
-// to the same path are not serialized and may clobber each other's temp
-// file, with the last completed write winning (the same behavior as the
-// plain write-temp-then-replace pattern they replace). Callers that can
-// write the same path from multiple goroutines must serialize those
-// writes themselves.
+// and WriteFileSync assume a single writer per path. Concurrent writers to
+// the same path are not serialized; because the temp name is fixed, one
+// writer can overwrite another's in-flight temp file, so a replacement may
+// publish a mixture or the other writer's content. Callers that can write
+// the same path from multiple goroutines or processes must serialize those
+// writes themselves. With one writer per path, the last completed write
+// wins.
 //
 // On Windows, replacing a file that another handle holds open fails by
 // default: MoveFileEx is rejected while any reader lacks FILE_SHARE_DELETE
@@ -65,9 +66,10 @@ func WriteFile(path string, data []byte, perm fs.FileMode) error {
 
 // WriteFileSync behaves like WriteFile but also fsyncs the temp file
 // before the atomic replacement and best-effort flushes the parent
-// directory afterwards, so a committed replacement survives a crash.
-// Directory syncing is a no-op on platforms (such as Windows) that cannot
-// fsync a directory.
+// directory afterwards, so the replacement content is on stable storage
+// before the call returns. Directory syncing is a no-op on platforms
+// (such as Windows) that cannot fsync a directory, and its errors are
+// ignored.
 func WriteFileSync(path string, data []byte, perm fs.FileMode) error {
 	return writeFile(path, data, perm, true)
 }

@@ -256,6 +256,28 @@ func TestL2StatusDuringDaemonPersistence(t *testing.T) {
 		t.Fatalf("l2 add exited %d: %s", code, errStr)
 	}
 
+	// Wait until the daemon has committed at least one segment. `l2 status`
+	// silently skips a failed OpenStore, so the poll loop below asserts a
+	// non-zero segment count to prove the MANIFEST is actually readable.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		code, out, errStr := runCLI(t, "l2", "status", "--data-dir", dataDir, "--json")
+		if code != 0 {
+			t.Fatalf("warmup l2 status exited %d: %s", code, errStr)
+		}
+		var status L2StatusOutput
+		if err := json.Unmarshal([]byte(out), &status); err != nil {
+			t.Fatalf("warmup l2 status emitted partial JSON: %v (%q)", err, out)
+		}
+		if status.Segments > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not persist any L2 segment within 20s")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var failures atomic.Int64
@@ -279,6 +301,11 @@ func TestL2StatusDuringDaemonPersistence(t *testing.T) {
 				if err := json.Unmarshal([]byte(out), &status); err != nil {
 					failures.Add(1)
 					t.Errorf("l2 status emitted partial JSON: %v (%q)", err, out)
+					continue
+				}
+				if status.Segments == 0 {
+					failures.Add(1)
+					t.Errorf("l2 status reported zero segments; MANIFEST read likely failed")
 				}
 			}
 		}()
