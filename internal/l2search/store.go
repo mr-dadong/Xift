@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 	"github.com/mr-dadong/Xift/internal/storage/lsm"
 	"github.com/mr-dadong/Xift/internal/textkey"
 )
@@ -103,7 +104,7 @@ func OpenStore(dir string, cache *lsm.BlockCache) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dir: dir, cache: cache, diskCap: DefaultDiskCapBytes}
-	raw, err := os.ReadFile(filepath.Join(dir, "MANIFEST"))
+	raw, err := fsatomic.ReadFile(filepath.Join(dir, "MANIFEST"))
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil, err
@@ -388,15 +389,7 @@ func (s *Store) saveManifestLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.dir, ".xift-l2-manifest.tmp")
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, filepath.Join(s.dir, "MANIFEST")); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsatomic.WriteFileSync(filepath.Join(s.dir, "MANIFEST"), raw, 0o644)
 }
 
 func dirFileBytes(dir string) int64 {

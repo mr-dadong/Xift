@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 )
 
 // Action defines the 3-level noise governance decision for a directory or file.
@@ -337,7 +337,7 @@ func (e *RuleEngine) LoadUserRules(path string) error {
 	e.persistMu.Lock()
 	defer e.persistMu.Unlock()
 
-	raw, err := os.ReadFile(path)
+	raw, err := fsatomic.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("filter: read rules file: %w", err)
 	}
@@ -1136,36 +1136,5 @@ func decodeClassRune(pattern string, pos int) (rune, int) {
 }
 
 func atomicWriteFile(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("filter: mkdir %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, ".xift-filter-tmp-*")
-	if err != nil {
-		return fmt.Errorf("filter: create temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("filter: write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("filter: sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("filter: close temp file: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("filter: rename temp file: %w", err)
-	}
-	cleanup = false
-	return nil
+	return fsatomic.WriteFileSync(path, data, 0o644)
 }

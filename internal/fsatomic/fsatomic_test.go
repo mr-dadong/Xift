@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,6 +20,8 @@ type hookState struct {
 	readFile    func(string) ([]byte, error)
 	sleep       func(time.Duration)
 	isTransient func(error) bool
+	syncFile    func(*os.File) error
+	syncDir     func(string)
 	budget      time.Duration
 }
 
@@ -26,12 +30,14 @@ type hookState struct {
 // unrelated injected errors fail fast.
 func overrideHooks(t *testing.T) {
 	t.Helper()
-	saved := hookState{renameFn, readFileFn, sleepFn, isTransientFn, retryBudget}
+	saved := hookState{renameFn, readFileFn, sleepFn, isTransientFn, syncFileFn, syncDirFn, retryBudget}
 	t.Cleanup(func() {
 		renameFn = saved.rename
 		readFileFn = saved.readFile
 		sleepFn = saved.sleep
 		isTransientFn = saved.isTransient
+		syncFileFn = saved.syncFile
+		syncDirFn = saved.syncDir
 		retryBudget = saved.budget
 	})
 	sleepFn = func(time.Duration) {}
@@ -180,5 +186,89 @@ func TestReadFileMissingPassthrough(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("read calls = %d, want 1 (missing files must not retry)", calls)
+	}
+}
+
+func TestWriteFileSyncWritesAndSyncs(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "nested", "state.json")
+
+	var fileSyncs, dirSyncs atomic.Int64
+	syncFileFn = func(f *os.File) error {
+		fileSyncs.Add(1)
+		return f.Sync()
+	}
+	syncDirFn = func(string) { dirSyncs.Add(1) }
+
+	if err := WriteFileSync(path, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFileSync: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tmp file must not remain after success: %v", err)
+	}
+	if n := fileSyncs.Load(); n != 1 {
+		t.Fatalf("file sync calls = %d, want 1", n)
+	}
+	if n := dirSyncs.Load(); n != 1 {
+		t.Fatalf("dir sync calls = %d, want 1", n)
+	}
+}
+
+func TestWriteFileSyncRetriesTransientRename(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	syncFileFn = func(f *os.File) error { return f.Sync() }
+	syncDirFn = func(string) {}
+
+	calls := 0
+	renameFn = func(oldname, newname string) error {
+		calls++
+		if calls <= 2 {
+			return errFakeTransient
+		}
+		return os.Rename(oldname, newname)
+	}
+
+	if err := WriteFileSync(path, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFileSync: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("rename calls = %d, want 3 (two transient failures retried)", calls)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tmp file must not remain after success: %v", err)
+	}
+}
+
+func TestWriteFileSyncCreatesParentDirAndPerm(t *testing.T) {
+	overrideHooks(t)
+	syncFileFn = func(f *os.File) error { return f.Sync() }
+	syncDirFn = func(string) {}
+
+	path := filepath.Join(t.TempDir(), "a", "b", "state.json")
+	if err := WriteFileSync(path, []byte("x"), 0o640); err != nil {
+		t.Fatalf("WriteFileSync: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "x" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o640 {
+			t.Fatalf("perm = %o, want 640", perm)
+		}
 	}
 }
