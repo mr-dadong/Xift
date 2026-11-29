@@ -308,10 +308,11 @@ type searchContentOutput struct {
 }
 
 type recentFilesOutput struct {
-	Days     int             `json:"days"`
-	Total    int             `json:"total"`
-	Returned int             `json:"returned"`
-	Rows     []fileRowOutput `json:"rows"`
+	Days      int             `json:"days"`
+	Total     int             `json:"total"`
+	Returned  int             `json:"returned"`
+	Truncated bool            `json:"truncated"`
+	Rows      []fileRowOutput `json:"rows"`
 }
 
 func newSearchFilesOutput(res *sdk.SearchFilesResult) searchFilesOutput {
@@ -356,10 +357,11 @@ func newSearchContentOutput(res *sdk.SearchContentResult) searchContentOutput {
 
 func newRecentFilesOutput(res *sdk.RecentFilesResult) recentFilesOutput {
 	out := recentFilesOutput{
-		Days:     res.Days,
-		Total:    res.Total,
-		Returned: res.Returned,
-		Rows:     make([]fileRowOutput, 0, len(res.Rows)),
+		Days:      res.Days,
+		Total:     res.Total,
+		Returned:  res.Returned,
+		Truncated: res.Truncated,
+		Rows:      make([]fileRowOutput, 0, len(res.Rows)),
 	}
 	for _, row := range res.Rows {
 		out.Rows = append(out.Rows, fileRowOutput{

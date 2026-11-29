@@ -32,6 +32,9 @@ func TestErrorMapping(t *testing.T) {
 			if !errors.Is(err, ErrDaemonUnreachable) {
 				t.Fatalf("mapError(%v) = %v, want ErrDaemonUnreachable", transportErr, err)
 			}
+			if !errors.Is(err, transportErr) {
+				t.Fatalf("mapError(%v) lost the original cause: %v", transportErr, err)
+			}
 		})
 	}
 

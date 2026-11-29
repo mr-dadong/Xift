@@ -341,6 +341,15 @@ func TestHTTPParseError(t *testing.T) {
 	if !strings.Contains(string(body), "-32700") {
 		t.Fatalf("body = %s, want parse error -32700", body)
 	}
+
+	resp = postJSON(t, baseURL+"/mcp", `[]`, nil, "")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("array status = %d, want 400", resp.StatusCode)
+	}
+	body = readBody(t, resp)
+	if !strings.Contains(string(body), "-32600") {
+		t.Fatalf("array body = %s, want invalid request -32600", body)
+	}
 }
 
 func TestHTTPDeleteSession(t *testing.T) {
