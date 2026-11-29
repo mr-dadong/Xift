@@ -71,8 +71,8 @@ func TestJSONRPC(t *testing.T) {
 		if err := json.Unmarshal(raw, &resp); err != nil {
 			t.Fatal(err)
 		}
-		if resp.Error == nil || resp.Error.Code != CodeInvalidRequest {
-			t.Fatalf("error = %+v, want code %d", resp.Error, CodeInvalidRequest)
+		if resp.Error == nil || resp.Error.Code != CodeParseError {
+			t.Fatalf("error = %+v, want code %d", resp.Error, CodeParseError)
 		}
 		if string(resp.ID) != "null" {
 			t.Fatalf("id = %s, want null", resp.ID)

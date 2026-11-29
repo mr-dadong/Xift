@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -69,15 +70,20 @@ func rpcCodeName(code uint16) string {
 	}
 }
 
-// mapError converts daemon RPC errors into the SDK's typed error while
-// preserving every other error unchanged.
+// mapError converts daemon RPC errors into the SDK's typed error. Context
+// cancellation is preserved, and every other non-RPC error is a transport or
+// protocol failure, which callers treat as an unreachable daemon so they can
+// reconnect.
 func mapError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
 	var rpcErr *ipc.RPCError
 	if errors.As(err, &rpcErr) {
 		return &RPCError{Code: uint16(rpcErr.Code), Message: rpcErr.Message}
 	}
-	return err
+	return fmt.Errorf("%w: %v", ErrDaemonUnreachable, err)
 }

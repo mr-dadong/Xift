@@ -72,7 +72,7 @@ func ensureID(id json.RawMessage) json.RawMessage {
 func (s *Session) Handle(ctx context.Context, raw []byte) ([]byte, bool) {
 	var req Request
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return encodeError(nil, CodeInvalidRequest, fmt.Sprintf("invalid JSON: %v", err)), true
+		return encodeError(nil, CodeParseError, fmt.Sprintf("invalid JSON: %v", err)), true
 	}
 	if req.JSONRPC != JSONRPCVersion || req.Method == "" {
 		return encodeError(req.ID, CodeInvalidRequest, "invalid JSON-RPC request"), true

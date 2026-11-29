@@ -330,3 +330,30 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+func TestSearchContentMinimumLength(t *testing.T) {
+	dataDir := t.TempDir()
+	seedIndex(t, dataDir, 3)
+	ep, stop := startDaemon(t, dataDir)
+	defer stop()
+	client := dialForTest(t, ep)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err := client.SearchContent(ctx, sdk.SearchContentRequest{Query: "go", Limit: 5})
+	if err == nil {
+		t.Fatal("two-character query was accepted")
+	}
+	if errors.Is(err, sdk.ErrContentUnavailable) {
+		t.Fatalf("length validation did not run before the daemon check: %v", err)
+	}
+	if !strings.Contains(err.Error(), "3") {
+		t.Fatalf("error does not mention the 3-character minimum: %v", err)
+	}
+
+	if _, err := client.SearchContent(ctx, sdk.SearchContentRequest{Query: "gox", Limit: 5}); !errors.Is(err, sdk.ErrContentUnavailable) {
+		t.Fatalf("three-character query = %v, want ErrContentUnavailable", err)
+	}
+}
