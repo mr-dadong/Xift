@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 )
 
 const statsFileName = "stats.json"
@@ -26,7 +28,7 @@ type PersistedStats struct {
 
 // LoadStats reads the persisted indexer counters; a missing file is not an error.
 func LoadStats(dir string) (PersistedStats, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, statsFileName))
+	raw, err := fsatomic.ReadFile(filepath.Join(dir, statsFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return PersistedStats{}, nil
 	}
@@ -46,11 +48,10 @@ func SaveStats(dir string, st PersistedStats) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, statsFileName+".tmp")
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := fsatomic.WriteFile(filepath.Join(dir, statsFileName), raw, 0o644); err != nil {
 		return fmt.Errorf("l2search: write stats: %w", err)
 	}
-	return os.Rename(tmp, filepath.Join(dir, statsFileName))
+	return nil
 }
 
 func statsToDisk(st Stats) PersistedStats {
