@@ -188,9 +188,13 @@ func (w *liveWatch) watchOnce(vol provider.VolumeInfo, st *volumeWatchState) err
 	st.setCursor(since)
 	out := make(chan provider.FileEvent, watchEventBuffer)
 	watchErr := make(chan error, 1)
+	providerDone := make(chan struct{})
 	go func() {
+		defer close(providerDone)
 		watchErr <- w.cfg.Provider.Watch(w.ctx, vol, since, out)
 	}()
+	// Shutdown must not return while a provider stream is still running.
+	defer func() { <-providerDone }()
 
 	for {
 		select {
