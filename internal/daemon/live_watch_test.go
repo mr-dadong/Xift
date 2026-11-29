@@ -17,25 +17,27 @@ type fakeWatchProvider struct {
 	provider.FSProvider
 	events chan provider.FileEvent
 
-	mu         sync.Mutex
-	since      map[uint16]uint64
-	fullScans  int
-	watchErrs  []error
-	scanRecs   []provider.ScanRecord
-	scanCursor uint64
-	scanGate   chan struct{}
-	errVols    map[uint16]error
-	attempts   map[uint16]int
-	watchDone  chan uint16
+	mu           sync.Mutex
+	since        map[uint16]uint64
+	fullScans    int
+	watchErrs    []error
+	scanRecs     []provider.ScanRecord
+	scanCursor   uint64
+	scanGate     chan struct{}
+	errVols      map[uint16]error
+	attempts     map[uint16]int
+	watchDone    chan uint16
+	watchStarted chan uint16
 }
 
 func newFakeWatchProvider() *fakeWatchProvider {
 	return &fakeWatchProvider{
-		events:    make(chan provider.FileEvent, 32),
-		since:     make(map[uint16]uint64),
-		errVols:   make(map[uint16]error),
-		attempts:  make(map[uint16]int),
-		watchDone: make(chan uint16, 32),
+		events:       make(chan provider.FileEvent, 32),
+		since:        make(map[uint16]uint64),
+		errVols:      make(map[uint16]error),
+		attempts:     make(map[uint16]int),
+		watchDone:    make(chan uint16, 32),
+		watchStarted: make(chan uint16, 32),
 	}
 }
 
@@ -46,6 +48,10 @@ func (f *fakeWatchProvider) Watch(ctx context.Context, vol provider.VolumeInfo, 
 		default:
 		}
 	}()
+	select {
+	case f.watchStarted <- vol.VolID:
+	default:
+	}
 	f.mu.Lock()
 	f.since[vol.VolID] = sinceCursor
 	f.attempts[vol.VolID]++
