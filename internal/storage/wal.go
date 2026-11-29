@@ -7,6 +7,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 )
 
 const (
@@ -46,7 +48,7 @@ func OpenWAL(path string, expectedGen uint64, syncOnWrite bool) (*WAL, []Mutatio
 		return nil, nil, 0, fmt.Errorf("mkdir wal dir: %w", err)
 	}
 
-	raw, err := os.ReadFile(path)
+	raw, err := fsatomic.ReadFileStable(path)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, nil, 0, fmt.Errorf("read wal: %w", err)
 	}

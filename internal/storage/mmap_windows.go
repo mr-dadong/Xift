@@ -95,5 +95,3 @@ func (r *mmapRegion) Close() error {
 	}
 	return firstErr
 }
-
-func syncDir(_ string) {}

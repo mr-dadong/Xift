@@ -3,6 +3,7 @@ package fsatomic
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -16,12 +17,20 @@ import (
 // on Windows: every read must observe complete content and no side may
 // surface a transient sharing conflict. On non-Windows platforms the test
 // passes trivially because no such conflicts arise.
+func TestConcurrentReadWriteSyncNoErrors(t *testing.T) {
+	hammerReadWrite(t, WriteFileSync)
+}
+
 func TestConcurrentReadWriteNoErrors(t *testing.T) {
+	hammerReadWrite(t, WriteFile)
+}
+
+func hammerReadWrite(t *testing.T, write func(string, []byte, fs.FileMode) error) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stats.json")
 
 	seed := `{"indexed":0}`
-	if err := WriteFile(path, []byte(seed), 0o644); err != nil {
+	if err := write(path, []byte(seed), 0o644); err != nil {
 		t.Fatalf("seed write: %v", err)
 	}
 
@@ -40,7 +49,7 @@ func TestConcurrentReadWriteNoErrors(t *testing.T) {
 			default:
 			}
 			payload := fmt.Sprintf(`{"indexed":%d}`, i)
-			if err := WriteFile(path, []byte(payload), 0o644); err != nil {
+			if err := write(path, []byte(payload), 0o644); err != nil {
 				writeErrs.Add(1)
 				t.Errorf("concurrent write failed: %v", err)
 			} else {

@@ -28,7 +28,7 @@ type PersistedStats struct {
 
 // LoadStats reads the persisted indexer counters; a missing file is not an error.
 func LoadStats(dir string) (PersistedStats, error) {
-	raw, err := fsatomic.ReadFile(filepath.Join(dir, statsFileName))
+	raw, err := fsatomic.ReadFileStable(filepath.Join(dir, statsFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return PersistedStats{}, nil
 	}

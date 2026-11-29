@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mr-dadong/Xift/internal/fsatomic"
 	"github.com/mr-dadong/Xift/internal/storage/lsm"
 )
 
@@ -172,7 +173,7 @@ func (e *Engine) backupManifestBeforeTier2Upgrade(next *Manifest) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := fsatomic.ReadFileStable(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil // fresh index: nothing to preserve

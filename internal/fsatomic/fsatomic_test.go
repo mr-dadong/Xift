@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,7 +20,10 @@ type hookState struct {
 	readFile    func(string) ([]byte, error)
 	sleep       func(time.Duration)
 	isTransient func(error) bool
+	syncFile    func(*os.File) error
+	syncDir     func(string)
 	budget      time.Duration
+	window      time.Duration
 }
 
 // overrideHooks swaps the package hooks for deterministic tests and restores
@@ -26,13 +31,25 @@ type hookState struct {
 // unrelated injected errors fail fast.
 func overrideHooks(t *testing.T) {
 	t.Helper()
-	saved := hookState{renameFn, readFileFn, sleepFn, isTransientFn, retryBudget}
+	saved := hookState{
+		rename:      renameFn,
+		readFile:    readFileFn,
+		sleep:       sleepFn,
+		isTransient: isTransientFn,
+		syncFile:    syncFileFn,
+		syncDir:     syncDirFn,
+		budget:      retryBudget,
+		window:      renameWindowBudget,
+	}
 	t.Cleanup(func() {
 		renameFn = saved.rename
 		readFileFn = saved.readFile
 		sleepFn = saved.sleep
 		isTransientFn = saved.isTransient
+		syncFileFn = saved.syncFile
+		syncDirFn = saved.syncDir
 		retryBudget = saved.budget
+		renameWindowBudget = saved.window
 	})
 	sleepFn = func(time.Duration) {}
 	isTransientFn = func(err error) bool { return errors.Is(err, errFakeTransient) }
@@ -63,9 +80,7 @@ func TestWriteFileRetriesTransientRename(t *testing.T) {
 	if err != nil || string(got) != "payload" {
 		t.Fatalf("content = %q, err = %v", got, err)
 	}
-	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("tmp file must not remain after success: %v", err)
-	}
+	assertOnlyFile(t, filepath.Dir(path), filepath.Base(path))
 }
 
 func TestWriteFileGivesUpAfterBudget(t *testing.T) {
@@ -81,9 +96,7 @@ func TestWriteFileGivesUpAfterBudget(t *testing.T) {
 	if _, serr := os.Stat(path); !errors.Is(serr, os.ErrNotExist) {
 		t.Fatalf("target must not exist after failed write: %v", serr)
 	}
-	if _, serr := os.Stat(path + ".tmp"); !errors.Is(serr, os.ErrNotExist) {
-		t.Fatalf("tmp file must be removed after failed write: %v", serr)
-	}
+	assertDirEmpty(t, filepath.Dir(path))
 }
 
 func TestWriteFileNonTransientFailFast(t *testing.T) {
@@ -180,5 +193,174 @@ func TestReadFileMissingPassthrough(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("read calls = %d, want 1 (missing files must not retry)", calls)
+	}
+}
+
+func TestWriteFileSyncWritesAndSyncs(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "nested", "state.json")
+
+	var fileSyncs, dirSyncs atomic.Int64
+	syncFileFn = func(f *os.File) error {
+		fileSyncs.Add(1)
+		return f.Sync()
+	}
+	syncDirFn = func(string) { dirSyncs.Add(1) }
+
+	if err := WriteFileSync(path, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFileSync: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	assertOnlyFile(t, filepath.Dir(path), filepath.Base(path))
+	if n := fileSyncs.Load(); n != 1 {
+		t.Fatalf("file sync calls = %d, want 1", n)
+	}
+	if n := dirSyncs.Load(); n != 1 {
+		t.Fatalf("dir sync calls = %d, want 1", n)
+	}
+}
+
+func TestWriteFileSyncRetriesTransientRename(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	syncFileFn = func(f *os.File) error { return f.Sync() }
+	syncDirFn = func(string) {}
+
+	calls := 0
+	renameFn = func(oldname, newname string) error {
+		calls++
+		if calls <= 2 {
+			return errFakeTransient
+		}
+		return os.Rename(oldname, newname)
+	}
+
+	if err := WriteFileSync(path, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFileSync: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("rename calls = %d, want 3 (two transient failures retried)", calls)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "payload" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	assertOnlyFile(t, filepath.Dir(path), filepath.Base(path))
+}
+
+func TestWriteFileSyncCreatesParentDirAndPerm(t *testing.T) {
+	overrideHooks(t)
+	syncFileFn = func(f *os.File) error { return f.Sync() }
+	syncDirFn = func(string) {}
+
+	path := filepath.Join(t.TempDir(), "a", "b", "state.json")
+	if err := WriteFileSync(path, []byte("x"), 0o640); err != nil {
+		t.Fatalf("WriteFileSync: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "x" {
+		t.Fatalf("content = %q, err = %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm&0o600 != 0o600 || perm&0o007 != 0 {
+			t.Fatalf("perm = %o, want owner rw and no other access", perm)
+		}
+	}
+}
+
+func TestWriteFileSyncSyncFailureCleansUp(t *testing.T) {
+	overrideHooks(t)
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	syncErr := errors.New("sync failed")
+	syncFileFn = func(*os.File) error { return syncErr }
+	syncDirFn = func(string) {}
+
+	err := WriteFileSync(path, []byte("payload"), 0o644)
+	if !errors.Is(err, syncErr) {
+		t.Fatalf("err = %v, want syncErr", err)
+	}
+	if _, serr := os.Stat(path); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("target must not exist after failed sync: %v", serr)
+	}
+	assertDirEmpty(t, filepath.Dir(path))
+}
+
+func assertOnlyFile(t *testing.T, dir, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir %s: %v", dir, err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name {
+		t.Fatalf("dir %s entries = %v, want only %q", dir, entryNames(entries), name)
+	}
+}
+
+func assertDirEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir %s: %v", dir, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("dir %s entries = %v, want empty", dir, entryNames(entries))
+	}
+}
+
+func entryNames(entries []os.DirEntry) []string {
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	return names
+}
+
+func TestReadFileStableWaitsForReplacementWindow(t *testing.T) {
+	overrideHooks(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	tmp := filepath.Join(dir, ".state.json-123.tmp")
+	if err := os.WriteFile(tmp, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameWindowBudget = 100 * time.Millisecond
+	go func() {
+		time.Sleep(2 * time.Millisecond)
+		_ = os.Rename(tmp, path)
+	}()
+
+	got, err := ReadFileStable(path)
+	if err != nil {
+		t.Fatalf("ReadFileStable: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestReadFileStableMissingWithoutTempIsImmediate(t *testing.T) {
+	overrideHooks(t)
+	real := os.ReadFile
+	calls := 0
+	readFileFn = func(name string) ([]byte, error) {
+		calls++
+		return real(name)
+	}
+
+	_, err := ReadFileStable(filepath.Join(t.TempDir(), "absent.json"))
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist", err)
+	}
+	if calls != 2 {
+		t.Fatalf("read calls = %d, want 2 (initial read plus one final check)", calls)
 	}
 }
