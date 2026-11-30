@@ -48,7 +48,7 @@ func (a *App) renderSettingsModal(c *ui.Context, pal palette) {
 			Background(pal.panel).
 			Border(1, pal.panelEdge).
 			Radius(10).
-			Shadow(0, 18, 48, 0, pal.backdrop)
+			Shadow(0, 18, 48, 0, pal.shadow)
 
 		ui.Column(c).Fill().Children(func() {
 			renderSettingsHeader(c, pal)

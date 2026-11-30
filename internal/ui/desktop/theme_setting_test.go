@@ -12,12 +12,18 @@ import (
 // themeTestStore records saved settings and can fail.
 type themeTestStore struct {
 	loaded  settings.Settings
+	source  settings.Source
+	loadErr error
 	saved   []settings.Settings
 	saveErr error
 }
 
 func (s *themeTestStore) Load(string) (settings.Settings, settings.Source, error) {
-	return s.loaded, settings.SourceFile, nil
+	source := s.source
+	if source == settings.SourceDefault && s.loaded != (settings.Settings{}) {
+		source = settings.SourceFile
+	}
+	return s.loaded, source, s.loadErr
 }
 
 func (s *themeTestStore) Save(_ string, v settings.Settings) error {
@@ -191,5 +197,81 @@ func TestThemeChangeAppliesToTheWindowsOwnAppearanceSource(t *testing.T) {
 	}
 	if len(applied) != 1 || applied[0] != string(ThemeSourceForMode(settings.ThemeLight)) {
 		t.Errorf("local appearance source saw %v, want [light]", applied)
+	}
+}
+
+func TestThemeSaveClearsTheCorruptWarning(t *testing.T) {
+	store := &themeTestStore{
+		loaded:  settings.Settings{},
+		source:  settings.SourceCorrupt,
+		loadErr: errors.New("bad json"),
+	}
+	app := newTestAppForSettings(t)
+	app.LoadSettings("C:/data", store, &fakeHotkeyBinder{})
+	if view := app.SettingsView(); view.Source != "corrupt" {
+		t.Fatalf("setup: source = %q, want corrupt", view.Source)
+	}
+
+	if err := app.SetThemeModePersisted(settings.ThemeDark); err != nil {
+		t.Fatalf("SetThemeModePersisted: %v", err)
+	}
+
+	if view := app.SettingsView(); view.Source != "file" {
+		t.Errorf("source = %q, want file after the theme save rewrote the file", view.Source)
+	}
+}
+
+func TestAppearanceChoiceShowsWhichOneIsActive(t *testing.T) {
+	store := &themeTestStore{loaded: settings.Settings{Hotkey: settings.DefaultHotkey}}
+	app := newThemeTestApp(t, store)
+	app.ToggleSettings()
+
+	// Default: 跟随系统 is active, so clicking it must not save anything.
+	tt := ui.NewTesterWith(app.renderView, 900, 560, ui.TesterOptions{})
+	tt.Frame()
+	if err := tt.Click("跟随系统"); err != nil {
+		t.Fatalf("click 跟随系统: %v", err)
+	}
+	tt.Frame()
+	if len(store.saved) != 0 {
+		t.Errorf("clicking the active choice saved %+v, want no write", store.saved)
+	}
+
+	// Selecting 明亮 makes it the active one; clicking it again is a no-op.
+	if err := tt.Click("明亮"); err != nil {
+		t.Fatalf("click 明亮: %v", err)
+	}
+	tt.Frame()
+	if len(store.saved) != 1 {
+		t.Fatalf("saved %d times, want 1", len(store.saved))
+	}
+	if err := tt.Click("明亮"); err != nil {
+		t.Fatalf("click 明亮 again: %v", err)
+	}
+	tt.Frame()
+	if len(store.saved) != 1 {
+		t.Errorf("re-clicking the active choice saved again: %+v", store.saved)
+	}
+}
+
+func TestHotkeyRequesterPathPersistsOnce(t *testing.T) {
+	store := &themeTestStore{loaded: settings.Settings{Hotkey: "Alt+/", Theme: settings.ThemeDark}}
+	app := newThemeTestApp(t, store)
+	var asked []string
+	app.SetHotkeyRequester(func(acc string) (string, error) {
+		asked = append(asked, acc)
+		return acc, nil
+	})
+
+	app.applyHotkeySetting("Ctrl+Alt+K")
+
+	if len(asked) != 1 || asked[0] != "Ctrl+Alt+K" {
+		t.Fatalf("requester saw %v, want one Ctrl+Alt+K", asked)
+	}
+	if len(store.saved) != 0 {
+		t.Errorf("worker wrote the file too: %+v; the tray host owns that write", store.saved)
+	}
+	if got := app.CurrentHotkey(); got != "Ctrl+Alt+K" {
+		t.Errorf("hotkey = %q, want Ctrl+Alt+K applied in this session", got)
 	}
 }

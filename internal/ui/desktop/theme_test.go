@@ -193,3 +193,30 @@ func TestSystemModeFollowsALiveSystemAppearanceChange(t *testing.T) {
 		t.Errorf("after the system turned dark, window pixel = %v, want %v", got, darkPalette().window)
 	}
 }
+
+func TestDarkPaletteShadowMatchesTheOldDialogShadow(t *testing.T) {
+	if got, want := darkPalette().shadow, ui.RGBA(0, 0, 0, 0.45); got != want {
+		t.Errorf("dark shadow = %v, want the pre-theme %v", got, want)
+	}
+	if darkPalette().shadow == darkPalette().backdrop {
+		t.Error("the shadow and the backdrop share a color again; the dark dialog shadow must stay at 0.45")
+	}
+}
+
+func TestLightPaletteStatusTextReadable(t *testing.T) {
+	p := lightPalette()
+	pairs := []struct {
+		label string
+		fg    ui.Color
+		bg    ui.Color
+	}{
+		{"hint text on the panel", p.textFaint, p.panel},
+		{"hint text on the window", p.textFaint, p.window},
+		{"success text on the banner", p.okText, p.banner},
+	}
+	for _, pair := range pairs {
+		if got := contrastRatio(pair.fg, pair.bg); got < 4.5 {
+			t.Errorf("%s contrast %.2f, want >= 4.5", pair.label, got)
+		}
+	}
+}

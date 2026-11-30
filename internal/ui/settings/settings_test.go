@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoadMissingFileUsesDefaults(t *testing.T) {
@@ -255,5 +256,42 @@ func TestUpdateOnCorruptFileUsesDefaultsAndRewrites(t *testing.T) {
 	}
 	if got.Theme != ThemeDark || got.Hotkey != DefaultHotkey {
 		t.Errorf("got %+v, want dark theme and default hotkey", got)
+	}
+}
+
+func TestUpdateDoesNotClobberWhenAnotherWriterIsReplacing(t *testing.T) {
+	dir := t.TempDir()
+	if err := Save(dir, Settings{Hotkey: "Alt+/", Theme: ThemeSystem}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// Simulate the window in which an atomic replacement has already renamed
+	// the old file away and its replacement temp is about to take the name.
+	path := Path(dir)
+	tmp := filepath.Join(dir, "."+FileName+"-999.tmp")
+	if err := os.Rename(path, tmp); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	go func() {
+		time.Sleep(3 * time.Millisecond)
+		_ = os.Rename(tmp, path)
+	}()
+
+	if err := Update(dir, func(s *Settings) error { s.Theme = ThemeDark; return nil }); err != nil {
+		t.Fatalf("Update during replacement: %v", err)
+	}
+
+	got, source, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if source != SourceFile {
+		t.Fatalf("source = %v, want SourceFile", source)
+	}
+	if got.Hotkey != "Alt+/" {
+		t.Errorf("hotkey = %q, want Alt+/ preserved across the replacement window", got.Hotkey)
+	}
+	if got.Theme != ThemeDark {
+		t.Errorf("theme = %q, want dark", got.Theme)
 	}
 }
