@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -96,7 +97,7 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 	})
 	daemonSupervisor := desktop.NewDaemonSupervisor(desktop.DaemonSupervisorConfig{
 		Probe: desktop.NewIPCDaemonProbe(endpoint),
-		Spawn: desktop.NewSelfExecDaemonSpawner(),
+		Spawn: desktop.NewSelfExecDaemonSpawner(endpoint),
 		OnError: func(err error) {
 			log.Printf("xift ui: daemon supervisor: %v", err)
 		},

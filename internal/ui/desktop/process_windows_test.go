@@ -41,7 +41,7 @@ func TestChildSpawnersUseNoWindow(t *testing.T) {
 			got = exec.Command("xift-test-no-such-binary")
 			return got
 		}
-		if _, err := NewSelfExecDaemonSpawner()(); err == nil {
+		if _, err := NewSelfExecDaemonSpawner("")(); err == nil {
 			t.Fatal("expected spawn to fail for the stub binary")
 		}
 		want := []string{"daemon"}
@@ -49,6 +49,21 @@ func TestChildSpawnersUseNoWindow(t *testing.T) {
 			t.Fatalf("daemon args = %v, want %v", gotArgs, want)
 		}
 		assertNoWindow(t, got)
+	})
+
+	t.Run("daemon endpoint override", func(t *testing.T) {
+		var gotArgs []string
+		execCommand = func(_ string, args ...string) *exec.Cmd {
+			gotArgs = append([]string(nil), args...)
+			return exec.Command("xift-test-no-such-binary")
+		}
+		if _, err := NewSelfExecDaemonSpawner("pipe://test")(); err == nil {
+			t.Fatal("expected spawn to fail for the stub binary")
+		}
+		want := []string{"daemon", "-endpoint", "pipe://test"}
+		if !reflect.DeepEqual(gotArgs, want) {
+			t.Fatalf("daemon args = %v, want %v", gotArgs, want)
+		}
 	})
 }
 
