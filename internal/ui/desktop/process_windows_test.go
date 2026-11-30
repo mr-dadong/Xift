@@ -23,10 +23,10 @@ func TestChildSpawnersUseNoWindow(t *testing.T) {
 			return got
 		}
 		spawner := NewSelfExecWorkerSpawner("")
-		if _, err := spawner(ModeLauncher); err == nil {
+		if _, err := spawner(ModeMain); err == nil {
 			t.Fatal("expected spawn to fail for the stub binary")
 		}
-		want := []string{"ui", "-window-worker", "-mode", "launcher"}
+		want := []string{"ui", "-window-worker", "-mode", "main"}
 		if !reflect.DeepEqual(gotArgs, want) {
 			t.Fatalf("worker args = %v, want %v", gotArgs, want)
 		}

@@ -205,7 +205,7 @@ func TestP203EndToEndHighlightsPreviewContextMenuDragAndRecordOpen(t *testing.T)
 	})
 	defer app.Quit()
 
-	app.ShowLauncher()
+	app.ShowMain()
 	app.SetQueryInput("bundle")
 
 	// Wait for query rows to populate.

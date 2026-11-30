@@ -111,7 +111,7 @@ func TestSearchIntegrationQueryHideDisconnectAndReconnect(t *testing.T) {
 	})
 
 	// 1. Show Launcher and run a real Chinese query over local IPC.
-	lc.Show(ModeLauncher)
+	lc.Show(ModeMain)
 	ctrl.SetQuery("报告", uint8(query.SortByRelevance), false)
 
 	waitForCondition(t, 3*time.Second, func() bool {
@@ -147,7 +147,7 @@ func TestSearchIntegrationQueryHideDisconnectAndReconnect(t *testing.T) {
 	})
 
 	// 3. Re-show in Explorer -> reconnects IPC and re-runs the retained query automatically.
-	lc.Show(ModeExplorer)
+	lc.Show(ModeMain)
 	waitForCondition(t, 3*time.Second, func() bool {
 		s := ctrl.Snapshot()
 		return !s.Loading && !s.Disconnected && s.Retained == 3 && len(s.Rows) == 3

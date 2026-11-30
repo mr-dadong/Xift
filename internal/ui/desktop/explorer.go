@@ -12,7 +12,7 @@ import (
 	"github.com/mr-dadong/Xift/internal/ui/platform"
 )
 
-func (a *App) renderExplorer(c *ui.Context) {
+func (a *App) renderMainWindow(c *ui.Context) {
 	a.registerCommonShortcuts(c)
 	a.syncUIQueryBeforeRender()
 
@@ -25,6 +25,7 @@ func (a *App) renderExplorer(c *ui.Context) {
 	previewOpen := a.previewOpen
 	warnings := append([]string(nil), a.shortcutWarnings...)
 	statusMsg := a.statusMsg
+	settingsOpen := a.settingsOpen
 	a.mu.Unlock()
 
 	// Catch edits made by MyGo's TextInput handler between frames.
@@ -66,13 +67,22 @@ func (a *App) renderExplorer(c *ui.Context) {
 			if ui.Button(c, previewBtn).Clicked() {
 				a.TogglePreview()
 			}
-			if ui.Button(c, "快搜窗").Clicked() {
+			settingsLabel := "设置"
+			if settingsOpen {
+				settingsLabel = "返回搜索"
+			}
+			if ui.Button(c, settingsLabel).Clicked() {
 				a.syncUIQueryAfterRender()
-				a.ShowLauncher()
+				a.ToggleSettings()
 			}
 		})
 
 		a.syncUIQueryAfterRender()
+
+		if settingsOpen {
+			a.renderSettingsPage(c)
+			return
+		}
 
 		// Sort controls
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
@@ -108,6 +118,13 @@ func (a *App) renderExplorer(c *ui.Context) {
 		if len(warnings) > 0 {
 			ui.Row(c).FillWidth().Padding(6, 10).Radius(6).Background(ui.Hex("#3b2a14")).Children(func() {
 				ui.Text(c, strings.Join(warnings, " | ")).FontSize(12).TextColor(ui.Hex("#fcd34d")).SingleLine()
+			})
+		}
+
+		if snap.Indexing {
+			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(ui.Hex("#1e293b")).Children(func() {
+				msg := fmt.Sprintf("正在建立索引 · 已索引 %d 项", snap.IndexedNodes)
+				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(ui.Hex("#93c5fd")).SingleLine()
 			})
 		}
 

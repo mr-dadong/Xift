@@ -117,7 +117,7 @@ func TestTraySupervisorReusesWorkerBefore30sAndReclaimsAfter30s(t *testing.T) {
 	defer sup.Quit()
 
 	// 1. Show Launcher -> spawns worker #1.
-	sup.ShowLauncher()
+	sup.ShowMain()
 	waitForCondition(t, 2*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -133,7 +133,7 @@ func TestTraySupervisorReusesWorkerBefore30sAndReclaimsAfter30s(t *testing.T) {
 
 	// 2. Re-show at 29s -> reuses worker #1 without spawning worker #2.
 	clk.Advance(29 * time.Second)
-	sup.ShowExplorer()
+	sup.ShowMain()
 	waitForCondition(t, 2*time.Second, func() bool {
 		return len(workers[0].commands()) >= 2
 	})
@@ -160,7 +160,7 @@ func TestTraySupervisorReusesWorkerBefore30sAndReclaimsAfter30s(t *testing.T) {
 	}
 
 	// 4. Re-show after reclaim -> spawns worker #2 and forwards retained query text.
-	sup.ShowLauncher()
+	sup.ShowMain()
 	waitForCondition(t, 2*time.Second, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -168,7 +168,7 @@ func TestTraySupervisorReusesWorkerBefore30sAndReclaimsAfter30s(t *testing.T) {
 	})
 
 	cmd := workers[1].commands()[0]
-	if cmd.Cmd != "show" || cmd.Mode != "launcher" || cmd.Query != "财务报告 ext:pdf" {
+	if cmd.Cmd != "show" || cmd.Mode != "main" || cmd.Query != "财务报告 ext:pdf" {
 		t.Fatalf("new worker did not receive retained query: %+v", cmd)
 	}
 }
