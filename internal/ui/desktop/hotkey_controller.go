@@ -52,6 +52,9 @@ func (a *App) applyHotkeySetting(raw string) {
 		return
 	}
 
+	// Set when the tray host took the request: it owns the OS binding and the
+	// write, so this process must not read-modify-write the same file after it.
+	persistedElsewhere := false
 	switch {
 	case a.hotkeyRequester != nil:
 		// The tray host owns the OS registration; ask it over the worker pipe.
@@ -63,6 +66,7 @@ func (a *App) applyHotkeySetting(raw string) {
 		if bound != "" {
 			acc = bound
 		}
+		persistedElsewhere = true
 	case a.hotkeyBinder != nil:
 		if err := a.hotkeyBinder.Bind(acc); err != nil {
 			a.SetSettingsStatus("注册失败（可能已被其他程序占用）："+err.Error(), false)
@@ -78,7 +82,7 @@ func (a *App) applyHotkeySetting(raw string) {
 	store := a.settingsStore
 	a.mu.Unlock()
 
-	if store != nil && dir != "" {
+	if store != nil && dir != "" && !persistedElsewhere {
 		if err := store.Update(dir, func(cur *settings.Settings) error {
 			cur.Hotkey = acc
 			return nil
