@@ -525,6 +525,13 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 5
 #   extra flags: -data-dir <dir> -keep -tier2=false -cache-bytes <n> -terms 'a|b' -json
 ```
 
+### Windows: the artifact is a GUI-subsystem binary with resources
+
+The Windows binary also carries its icon and version metadata. Xift builds with
+plain `go build`, so `cmd/xift-winres` generates a `.syso` resource object from
+`assets/icons/xift.ico`; the Go linker picks it up from the main package. It runs
+on any host (including the Linux release runners) and adds no dependency.
+
 ### Windows: the artifact is a GUI-subsystem binary
 
 The single `xift` binary also carries the desktop UI role, so Windows builds link

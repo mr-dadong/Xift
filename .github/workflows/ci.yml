@@ -93,16 +93,19 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-      - name: Assert the Windows artifact is GUI-subsystem
+      - name: Assert the Windows artifact is GUI-subsystem and carries an icon
         # A console-subsystem xift.exe opens a terminal window on every
         # double-click (conhost, or Windows Terminal via ConPTY). The single
         # binary carries the CLI role too, so the CLI reattaches to the parent
         # console at runtime instead of shipping a console-subsystem image.
         if: matrix.goos == 'windows' && matrix.goarch == 'amd64'
         run: |
+          CGO_ENABLED=0 go run ./cmd/xift-winres -arch amd64 -version ci-dev \
+            -out cmd/xift/rsrc_windows_amd64.syso
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
             go build -trimpath -ldflags "-H=windowsgui" -o /tmp/xift.exe ./cmd/xift
           CGO_ENABLED=0 go run ./cmd/xift-pecheck -file /tmp/xift.exe -want gui
+          CGO_ENABLED=0 go run ./cmd/xift-pecheck -file /tmp/xift.exe -want-icon
 
   ci-gate:
     needs: [lint, test, race, build]

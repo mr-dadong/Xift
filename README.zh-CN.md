@@ -515,6 +515,12 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 5
 #   其他参数：-data-dir <dir> -keep -tier2=false -cache-bytes <n> -terms 'a|b' -json
 ```
 
+### Windows：产物为带资源段的 GUI 子系统二进制
+
+Windows 产物同时携带图标与版本信息。Xift 用普通 `go build` 构建，因此由
+`cmd/xift-winres` 从 `assets/icons/xift.ico` 生成 `.syso` 资源对象，Go 链接器会自动
+从 main 包吸收它；该工具在任意宿主机（含 Linux 发布 runner）上运行，不新增依赖。
+
 ### Windows：产物为 GUI 子系统二进制
 
 单一 `xift` 二进制同时承载桌面 UI 角色，因此 Windows 构建链一律链接 `-H=windowsgui`。控制台子系统产物会让每次双击都弹出终端窗口——无论默认终端是 `conhost` 还是 Windows Terminal（ConPTY）。CLI 角色在运行期补偿：除非启动方是桌面 shell 或父进程已注入管道，否则附加父控制台（`AttachConsole(ATTACH_PARENT_PROCESS)`），从而保留终端可见输出、管道与重定向。

@@ -13,3 +13,6 @@
 
 # Release-style and cross-compiled binaries from `make dist` / `make release`.
 /dist/
+
+# Generated Windows resources (icon, version tab) from cmd/xift-winres.
+cmd/xift/rsrc_windows_*.syso

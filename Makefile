@@ -19,6 +19,12 @@ LDFLAGS := -s -w \
 	-X $(PKG)/internal/version.Commit=$(COMMIT) \
 	-X $(PKG)/internal/version.BuildDate=$(DATE)
 
+# Windows resources (icon, version tab) live in a .syso the Go linker picks up
+# from the main package. Xift builds with plain `go build`, so the object is
+# generated on demand instead of relying on `mygo build`.
+RSRC_AMD64 := cmd/$(BIN)/rsrc_windows_amd64.syso
+RSRC_ARM64 := cmd/$(BIN)/rsrc_windows_arm64.syso
+
 # Host binary suffix (release matrix appends .exe per GOOS instead).
 ifeq ($(OS),Windows_NT)
 EXE := .exe
@@ -34,17 +40,20 @@ GUI_LDFLAGS :=
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help build dist release test race bench bench1m fmt fmt-check vet lint smoke check-subsystem clean
+.PHONY: help resources build dist release test race bench bench1m fmt fmt-check vet lint smoke check-subsystem clean
 
 help: ## Print this target list
 	@grep -E '^[a-zA-Z0-9_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-12s %s\n", $$1, $$2}'
 
-build: ## Compile all packages, then link the host binary into dist/ (zero CGO)
+resources: ## Generate the Windows .syso resources (icon, version tab)
+	CGO_ENABLED=0 go run ./cmd/xift-winres -arch amd64 -version $(VERSION) -out $(RSRC_AMD64)
+
+build: resources ## Compile all packages, then link the host binary into dist/ (zero CGO)
 	CGO_ENABLED=0 go build ./...
 	@mkdir -p $(DIST)
 	CGO_ENABLED=0 go build -ldflags "$(GUI_LDFLAGS)" -o $(DIST)/$(BIN)$(EXE) ./cmd/$(BIN)
 
-dist: ## Build the release-style binary for the host platform into dist/
+dist: resources ## Build the release-style binary for the host platform into dist/
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) $(GUI_LDFLAGS)" -o $(DIST)/$(BIN)$(EXE) ./cmd/$(BIN)
 
 release: ## Cross-compile the six release-platform binaries into dist/
@@ -53,7 +62,11 @@ release: ## Cross-compile the six release-platform binaries into dist/
 		for goarch in amd64 arm64; do \
 			ext=""; \
 			gui=""; \
-			if [ "$$goos" = "windows" ]; then ext=".exe"; gui="-H=windowsgui"; fi; \
+			if [ "$$goos" = "windows" ]; then \
+				ext=".exe"; gui="-H=windowsgui"; \
+				CGO_ENABLED=0 go run ./cmd/xift-winres -arch $$goarch -version $(VERSION) \
+					-out cmd/$(BIN)/rsrc_windows_$$goarch.syso || exit 1; \
+			fi; \
 			echo "GOOS=$$goos GOARCH=$$goarch -> $(DIST)/$(BIN)_$${goos}_$${goarch}$$ext"; \
 			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch \
 				go build -trimpath -ldflags "$(LDFLAGS) $$gui" -o "$(DIST)/$(BIN)_$${goos}_$${goarch}$$ext" ./cmd/$(BIN) || exit 1; \
@@ -98,3 +111,4 @@ smoke: dist ## Verify the injected build identity of dist/xift
 
 clean: ## Remove build artifacts
 	rm -rf $(DIST)
+	rm -f $(RSRC_AMD64) $(RSRC_ARM64)
