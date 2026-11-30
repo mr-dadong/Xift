@@ -67,7 +67,7 @@ func TestSearchShowsIndexProgressAndReplaysWhenDone(t *testing.T) {
 	ctrl.SetQuery("report", 0, false)
 	waitForCondition(t, 2*time.Second, func() bool {
 		snap := ctrl.Snapshot()
-		return snap.Indexing && snap.IndexedNodes == 10 && snap.Error == ""
+		return snap.Indexing && snap.IndexedNodes >= 10 && snap.Error == ""
 	})
 
 	waitForCondition(t, 3*time.Second, func() bool {

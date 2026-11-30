@@ -72,6 +72,16 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 
+	// Decide and start the first scan before live watch: the trigger reads the
+	// engine's live count, and a watch batch landing in between could otherwise
+	// make the scan skip with an incomplete index.
+	var first *firstScan
+	if cfg.FirstScan != nil && cfg.FirstScan.Enabled {
+		first = newFirstScan(*cfg.FirstScan, store, dataDir)
+		first.start(ctx)
+		defer first.Close()
+	}
+
 	var watch *liveWatch
 	if cfg.Watch != nil {
 		var err error
@@ -81,13 +91,6 @@ func Run(ctx context.Context, cfg Config) error {
 			return err
 		}
 		defer watch.Close()
-	}
-
-	var first *firstScan
-	if cfg.FirstScan != nil && cfg.FirstScan.Enabled {
-		first = newFirstScan(*cfg.FirstScan, store, dataDir)
-		first.start(ctx)
-		defer first.Close()
 	}
 
 	indexDir := filepath.Join(dataDir, "index")

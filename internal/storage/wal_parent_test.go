@@ -40,6 +40,85 @@ func TestApplyBatchDropsUnplaceableCreateWithoutPoisoningWAL(t *testing.T) {
 	}
 }
 
+// TestApplyBatchDropsUnplaceableRenameAndMoveDirWithoutPoisoningWAL verifies
+// rename and directory-move mutations whose new parent is not indexed are
+// skipped before reaching the WAL.
+func TestApplyBatchDropsUnplaceableRenameAndMoveDirWithoutPoisoningWAL(t *testing.T) {
+	dataDir := t.TempDir()
+	eng, err := Open(dataDir, Options{DisableWALSync: true})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := eng.ApplyBatch([]Mutation{
+		{Op: OpCreate, VolID: 1, NodeKey: 10, ParentKey: 10, Name: "root", Flags: FlagDir},
+		{Op: OpCreate, VolID: 1, NodeKey: 11, ParentKey: 10, Name: "sub", Flags: FlagDir},
+		{Op: OpCreate, VolID: 1, NodeKey: 12, ParentKey: 11, Name: "file.txt", Size: 5},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	err = eng.ApplyBatch([]Mutation{
+		{Op: OpRename, VolID: 1, NodeKey: 12, NewParentKey: 999, Name: "moved.txt"},
+		{Op: OpMoveDir, VolID: 1, NodeKey: 11, NewParentKey: 999},
+	})
+	if err != nil {
+		t.Fatalf("rename/move with an unknown parent: %v, want the mutations to be skipped", err)
+	}
+	if got := eng.LiveCount(); got != 3 {
+		t.Fatalf("live count = %d, want the three seeded nodes", got)
+	}
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dataDir, Options{DisableWALSync: true})
+	if err != nil {
+		t.Fatalf("reopen after unplaceable rename/move: %v", err)
+	}
+	defer reopened.Close()
+	if got := reopened.LiveCount(); got != 3 {
+		t.Fatalf("reopened live count = %d, want 3", got)
+	}
+}
+
+// TestOpenSkipsUnplaceableWALRecords verifies a WAL written by an older build
+// (which logged an unplaceable create before apply failed) still opens, with
+// the bad record skipped and counted.
+func TestOpenSkipsUnplaceableWALRecords(t *testing.T) {
+	dataDir := t.TempDir()
+	eng, err := Open(dataDir, Options{DisableWALSync: true})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	eng.mu.Lock()
+	err = eng.wal.AppendBatch([]Mutation{{
+		Op:        OpCreate,
+		VolID:     1,
+		NodeKey:   100,
+		ParentKey: 999,
+		Name:      "poisoned.txt",
+	}})
+	eng.mu.Unlock()
+	if err != nil {
+		t.Fatalf("append poisoned WAL: %v", err)
+	}
+	if err := eng.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := Open(dataDir, Options{DisableWALSync: true})
+	if err != nil {
+		t.Fatalf("Open after a poisoned WAL: %v", err)
+	}
+	defer reopened.Close()
+	if got := reopened.LiveCount(); got != 0 {
+		t.Fatalf("live count = %d, want 0", got)
+	}
+	if got := reopened.OpenStats().SkippedWALReplay; got != 1 {
+		t.Fatalf("skipped WAL records = %d, want 1", got)
+	}
+}
+
 // TestApplyBatchSkipsOneBadCreateButKeepsTheRest verifies the batch still
 // applies placeable creates, later creates under them, and the cursor update,
 // and that the accepted mutations survive a reopen.

@@ -89,6 +89,44 @@ func TestDaemonSupervisorAdoptsExistingDaemon(t *testing.T) {
 	}
 }
 
+// TestDaemonSupervisorReprobesAfterFailedSpawn verifies a daemon that starts
+// listening between a failed spawn and the retry is adopted instead of spawning
+// a duplicate.
+func TestDaemonSupervisorReprobesAfterFailedSpawn(t *testing.T) {
+	var probeCalls atomic.Int32
+	var spawns atomic.Int32
+	sup := NewDaemonSupervisor(DaemonSupervisorConfig{
+		Probe: func(context.Context) error {
+			if probeCalls.Add(1) == 1 {
+				return errors.New("no daemon yet")
+			}
+			return nil
+		},
+		Spawn: func() (DaemonProcess, error) {
+			spawns.Add(1)
+			return nil, errors.New("spawn failed")
+		},
+		RetryBase: 5 * time.Millisecond,
+		RetryMax:  10 * time.Millisecond,
+	})
+
+	sup.Start(context.Background())
+	defer sup.Quit()
+	waitForCondition(t, 2*time.Second, func() bool { return sup.Stats().Adopted })
+	time.Sleep(30 * time.Millisecond)
+
+	st := sup.Stats()
+	if st.Spawned != 0 {
+		t.Fatalf("stats = %+v, want adoption without a spawned child", st)
+	}
+	if spawns.Load() != 1 {
+		t.Fatalf("spawn attempts = %d, want exactly the one before the daemon appeared", spawns.Load())
+	}
+	if probeCalls.Load() < 2 {
+		t.Fatalf("probe calls = %d, want a re-probe before the retry", probeCalls.Load())
+	}
+}
+
 // TestDaemonSupervisorRestartsWithBackoff verifies an unexpectedly exited child
 // is restarted after the configured backoff, and Quit stops the retry loop and
 // terminates the live replacement.
