@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
 
@@ -171,5 +172,24 @@ func TestApplyThemeSelectsPalettePerFrame(t *testing.T) {
 		if want := paletteFor(c.mode, c.systemDark); got.Background != want.window {
 			t.Errorf("mode %q: Background = %v, want %v", c.mode, got.Background, want.window)
 		}
+	}
+}
+
+func TestSystemModeFollowsALiveSystemAppearanceChange(t *testing.T) {
+	rows := []ipc.ViewportRow{
+		{NodeID: 1, Name: "报告.pdf", Path: `C:\docs\报告.pdf`},
+	}
+	app, _, _, _ := newTestAppWithRows(t, rows)
+	app.ShowMain()
+	tt := ui.NewTesterWith(app.renderView, 900, 560, ui.TesterOptions{Dark: false})
+	tt.Frame()
+	if got := cornerColor(tt, 0.5, 0.99); got != lightPalette().window {
+		t.Fatalf("light window pixel = %v, want %v", got, lightPalette().window)
+	}
+
+	tt.SetDark(true)
+	tt.Frame()
+	if got := cornerColor(tt, 0.5, 0.99); got != darkPalette().window {
+		t.Errorf("after the system turned dark, window pixel = %v, want %v", got, darkPalette().window)
 	}
 }
