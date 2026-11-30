@@ -25,7 +25,6 @@ func (a *App) renderMainWindow(c *ui.Context) {
 	previewOpen := a.previewOpen
 	warnings := append([]string(nil), a.shortcutWarnings...)
 	statusMsg := a.statusMsg
-	settingsOpen := a.settingsOpen
 	a.mu.Unlock()
 
 	// Catch edits made by MyGo's TextInput handler between frames.
@@ -68,9 +67,6 @@ func (a *App) renderMainWindow(c *ui.Context) {
 				a.TogglePreview()
 			}
 			settingsLabel := "设置"
-			if settingsOpen {
-				settingsLabel = "返回搜索"
-			}
 			if ui.Button(c, settingsLabel).Clicked() {
 				a.syncUIQueryAfterRender()
 				a.ToggleSettings()
@@ -78,11 +74,6 @@ func (a *App) renderMainWindow(c *ui.Context) {
 		})
 
 		a.syncUIQueryAfterRender()
-
-		if settingsOpen {
-			a.renderSettingsPage(c)
-			return
-		}
 
 		// Sort controls
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
@@ -236,4 +227,6 @@ func (a *App) renderMainWindow(c *ui.Context) {
 		}
 		ui.Text(c, summary).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
 	})
+
+	a.renderSettingsModal(c)
 }
