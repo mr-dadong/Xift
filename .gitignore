@@ -10,3 +10,6 @@
 
 # Local benchmark / index scratch output.
 /xift-bench-data/
+
+# Release-style and cross-compiled binaries from `make dist` / `make release`.
+/dist/
