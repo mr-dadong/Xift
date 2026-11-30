@@ -40,6 +40,7 @@ type palette struct {
 	hitText      ui.Color
 	hitBG        ui.Color
 	backdrop     ui.Color // settings modal backdrop
+	shadow       ui.Color // settings modal drop shadow
 }
 
 // darkPalette keeps every color the desktop UI used before themes existed, so
@@ -75,6 +76,7 @@ func darkPalette() palette {
 		hitText:      ui.Hex("#fde047"),
 		hitBG:        ui.Hex("#422006"),
 		backdrop:     ui.RGBA(0, 0, 0, 0.55),
+		shadow:       ui.RGBA(0, 0, 0, 0.45),
 	}
 }
 
@@ -100,16 +102,17 @@ func lightPalette() palette {
 		textStrong:   ui.Hex("#111114"),
 		textBody:     ui.Hex("#2b2f36"),
 		textMuted:    ui.Hex("#5b6270"),
-		textFaint:    ui.Hex("#7a8190"),
+		textFaint:    ui.Hex("#646b78"),
 		selectedText: ui.Hex("#10233f"),
 		previewText:  ui.Hex("#24272d"),
 		accent:       ui.Hex("#1d4ed8"),
 		warnText:     ui.Hex("#7a4a03"),
 		errorText:    ui.Hex("#b42318"),
-		okText:       ui.Hex("#15803d"),
+		okText:       ui.Hex("#116634"),
 		hitText:      ui.Hex("#713f12"),
 		hitBG:        ui.Hex("#fde68a"),
 		backdrop:     ui.RGBA(0, 0, 0, 0.35),
+		shadow:       ui.RGBA(0, 0, 0, 0.30),
 	}
 }
 
