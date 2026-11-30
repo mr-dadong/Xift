@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // EventType identifies the normalized kind of real-time filesystem mutation.
@@ -58,6 +59,24 @@ var (
 	ErrInvalidVolume = errors.New("provider: invalid volume specification")
 )
 
+// ScanMode identifies which read-only collection primitive a volume supports.
+// The mode is decided by probing the volume, never by matching a filesystem
+// type name, so filesystems that share a capability (e.g. ReFS with USN) are
+// not locked out of the fast path.
+type ScanMode string
+
+const (
+	// ScanModeJournal uses the kernel change journal to enumerate a volume
+	// (Windows USN/MFT, macOS FSEvents). Fastest, requires privilege.
+	ScanModeJournal ScanMode = "journal"
+	// ScanModeBatch uses batched directory enumeration that returns names and
+	// metadata in one buffered call (Windows FileIdBothDirectoryInfo, macOS
+	// getattrlistbulk, Linux getdents64). Requires no privilege.
+	ScanModeBatch ScanMode = "batch"
+	// ScanModeBasic falls back to per-entry metadata queries.
+	ScanModeBasic ScanMode = "basic"
+)
+
 // VolumeInfo describes a locally indexable filesystem volume or root directory.
 type VolumeInfo struct {
 	VolID           uint16
@@ -68,6 +87,30 @@ type VolumeInfo struct {
 	ReadOnly        bool   // True when the underlying mount is mounted read-only
 	CaseInsensitive bool   // Default case-folding behavior of the volume
 	SupportsJournal bool   // True when kernel journal cursor catch-up is supported (USN / FSEvents)
+	// ScanMode is the collection tier chosen for a full scan. Empty means
+	// "unspecified"; callers treat it as ScanModeBatch.
+	ScanMode ScanMode
+	// ScanReason explains a downgrade (no_privilege, journal_inactive,
+	// enum_unsupported, not_a_drive_root). Empty when no downgrade happened.
+	ScanReason string
+}
+
+// EffectiveScanMode returns the collection tier, defaulting an unspecified
+// value to ScanModeBatch (the tier every supported platform can reach).
+//
+// A VolumeInfo built by hand (tests, ad-hoc tooling) may omit ScanMode; for
+// those the historical "journal-capable FS" hint is honoured so behaviour is
+// unchanged. Volumes produced by EnumerateVolumes always carry a probed mode,
+// so the name-based hint never decides a real scan.
+func (v VolumeInfo) EffectiveScanMode() ScanMode {
+	switch v.ScanMode {
+	case ScanModeJournal, ScanModeBatch, ScanModeBasic:
+		return v.ScanMode
+	}
+	if v.SupportsJournal && strings.EqualFold(v.FSType, "NTFS") {
+		return ScanModeJournal
+	}
+	return ScanModeBatch
 }
 
 // ScanRecord represents a single pruned node emitted during FullScan or ScanSubtree.

@@ -43,6 +43,8 @@ type firstScan struct {
 	started       bool
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
+
+	volumes []ipc.VolumeScanStatus
 }
 
 func newFirstScan(cfg FirstScanConfig, store *storage.Engine, dataDir string) *firstScan {
@@ -59,6 +61,13 @@ func newFirstScan(cfg FirstScanConfig, store *storage.Engine, dataDir string) *f
 	if store != nil {
 		// Report the existing index size when no scan runs in this process.
 		f.indexedNodes.Store(store.LiveCount())
+	}
+	for _, vol := range cfg.Volumes {
+		f.volumes = append(f.volumes, ipc.VolumeScanStatus{
+			Root:   vol.RootPath,
+			Mode:   string(vol.EffectiveScanMode()),
+			Reason: vol.ScanReason,
+		})
 	}
 	return f
 }
@@ -187,6 +196,7 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 		IndexedNodes:  f.indexedNodes.Load(),
 		CurrentVolume: current,
 		LastError:     lastErr,
+		Volumes:       f.volumes,
 	}
 }
 
