@@ -33,6 +33,59 @@ func (a *App) SetThemeMode(mode string) {
 	}
 }
 
+// themeModeLabel is the user-facing name of an appearance choice.
+func themeModeLabel(mode string) string {
+	switch settings.NormalizeTheme(mode) {
+	case settings.ThemeLight:
+		return "明亮"
+	case settings.ThemeDark:
+		return "暗黑"
+	default:
+		return "跟随系统"
+	}
+}
+
+// SetThemeRequester installs the cross-process hook that tells the tray host
+// which appearance the window switched to; the tray host owns the OS source.
+func (a *App) SetThemeRequester(fn func(mode string)) {
+	a.mu.Lock()
+	a.themeRequester = fn
+	a.mu.Unlock()
+}
+
+// SetThemeModePersisted applies the choice at once and saves it. A failed save
+// is reported in the settings section; the choice still applies for this
+// session, as a hotkey that could not be persisted does.
+func (a *App) SetThemeModePersisted(mode string) error {
+	mode = settings.NormalizeTheme(mode)
+	a.SetThemeMode(mode)
+
+	a.mu.Lock()
+	dir := a.settingsDir
+	store := a.settingsStore
+	requester := a.themeRequester
+	a.mu.Unlock()
+
+	if requester != nil {
+		requester(mode)
+	}
+
+	if store == nil || dir == "" {
+		a.SetSettingsStatus("外观已切换："+themeModeLabel(mode), true)
+		return nil
+	}
+
+	if err := store.Update(dir, func(current *settings.Settings) error {
+		current.Theme = mode
+		return nil
+	}); err != nil {
+		a.SetSettingsStatus("已生效，但保存到磁盘失败："+err.Error(), false)
+		return err
+	}
+	a.SetSettingsStatus("外观已切换："+themeModeLabel(mode), true)
+	return nil
+}
+
 // themePaletteForRender exposes the palette the frame draws with.
 func (a *App) themePaletteForRender(c *ui.Context) palette {
 	return paletteFor(a.ThemeModeForRender(), c.Theme().Dark)

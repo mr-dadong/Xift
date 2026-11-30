@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/mr-dadong/Xift/internal/storage"
+	"github.com/mr-dadong/Xift/internal/ui/settings"
 	"github.com/mr-dadong/Xift/internal/version"
 )
 
@@ -126,6 +127,33 @@ func (a *App) renderSettingsGeneralSection(c *ui.Context, pal palette) {
 	source := a.settingsSource
 	warnings := append([]string(nil), a.shortcutWarnings...)
 	a.mu.Unlock()
+
+	ui.Text(c, "外观").FontSize(14).TextColor(pal.textBody).SingleLine()
+	ui.Text(c, "选择界面配色；跟随系统时随系统的明暗外观切换。点击即生效并保存。").
+		FontSize(11).TextColor(pal.textMuted).SingleLine()
+	ui.Row(c).FillWidth().Gap(8).Children(func() {
+		current := a.ThemeModeForRender()
+		for _, choice := range []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark} {
+			choice := choice
+			label := themeModeLabel(choice)
+			button := ui.Button(c, label)
+			if choice == current {
+				button.
+					Background(pal.rowSelected).
+					Border(1, pal.rowSelected).
+					TextColor(pal.selectedText)
+			} else {
+				button.
+					Background(pal.button).
+					Border(1, pal.panelEdge).
+					TextColor(pal.textStrong)
+			}
+			if button.Clicked() && choice != current {
+				_ = a.SetThemeModePersisted(choice)
+			}
+		}
+	})
+	ui.Divider(c)
 
 	ui.Text(c, "全局唤起快捷键").FontSize(14).TextColor(pal.textBody).SingleLine()
 	ui.Text(c, "用一个修饰键组合唤起主窗口，例如 Ctrl+Alt+Space 或 Alt+/。").

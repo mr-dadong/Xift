@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
 
 // WorkerProcess abstracts a running window-worker subprocess for deterministic testing.
@@ -34,6 +36,9 @@ type TraySupervisorConfig struct {
 	HotkeyStore SettingsStore
 	// SettingsDir is where HotkeyStore writes.
 	SettingsDir string
+	// ThemeSink applies an appearance the worker switched to, so the tray
+	// host can hand it to the OS appearance source.
+	ThemeSink func(mode string)
 }
 
 // SupervisorStats reports worker subprocess lifecycle counters and current PID.
@@ -88,6 +93,7 @@ type TraySupervisor struct {
 	hotkeyBinder HotkeyBinder
 	hotkeyStore  SettingsStore
 	settingsDir  string
+	themeSink    func(mode string)
 	lifecycle    *Lifecycle
 
 	mu             sync.Mutex
@@ -106,6 +112,7 @@ func NewTraySupervisor(cfg TraySupervisorConfig) *TraySupervisor {
 		hotkeyBinder: cfg.HotkeyBinder,
 		hotkeyStore:  cfg.HotkeyStore,
 		settingsDir:  cfg.SettingsDir,
+		themeSink:    cfg.ThemeSink,
 	}
 
 	s.lifecycle = NewLifecycle(LifecycleConfig{
@@ -179,7 +186,10 @@ func (s *TraySupervisor) handleHotkeyRequest(h *workerHandle, acc string) {
 		return
 	}
 	if s.hotkeyStore != nil && s.settingsDir != "" {
-		if err := s.hotkeyStore.Save(s.settingsDir, settingsPayload(acc)); err != nil {
+		if err := s.hotkeyStore.Update(s.settingsDir, func(cur *settings.Settings) error {
+			cur.Hotkey = acc
+			return nil
+		}); err != nil {
 			// The binding works for this session; report the persistence failure.
 			_ = h.writeCmd(WorkerCommand{Cmd: "set-hotkey", Hotkey: acc, Error: "已生效但保存失败: " + err.Error()})
 			return
@@ -334,6 +344,10 @@ func (s *TraySupervisor) monitorWorker(h *workerHandle) {
 			// Dispatch asynchronously so monitorWorker never blocks on Lifecycle.mu
 			// while stopWorker waits for h.done under Lifecycle.mu.
 			go s.lifecycle.Hide()
+		case "theme":
+			if s.themeSink != nil {
+				s.themeSink(evt.Theme)
+			}
 		case "set-hotkey-request":
 			// Rebinding must not run on the worker's stdout scanner: it touches
 			// the OS and may block.
