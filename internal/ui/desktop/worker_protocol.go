@@ -31,6 +31,8 @@ type WorkerEvent struct {
 	Live      uint64 `json:"live,omitempty"`
 	// Hotkey reports the binding in effect after a set-hotkey request.
 	Hotkey string `json:"hotkey,omitempty"`
+	// Theme reports the appearance the worker switched to, system/light/dark.
+	Theme string `json:"theme,omitempty"`
 	// Error carries why a set-hotkey request failed.
 	Error string `json:"error,omitempty"`
 }

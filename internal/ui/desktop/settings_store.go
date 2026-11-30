@@ -2,11 +2,6 @@ package desktop
 
 import "github.com/mr-dadong/Xift/internal/ui/settings"
 
-// settingsPayload builds the value persisted for a hotkey change.
-func settingsPayload(acc string) settings.Settings {
-	return settings.Settings{Hotkey: acc}
-}
-
 // fileSettingsStoreImpl is exported for callers that need the concrete
 // production store without depending on the unexported type.
 type fileSettingsStoreImpl struct{}
@@ -22,4 +17,8 @@ func (fileSettingsStoreImpl) Load(dir string) (settings.Settings, settings.Sourc
 
 func (fileSettingsStoreImpl) Save(dir string, s settings.Settings) error {
 	return settings.Save(dir, s)
+}
+
+func (fileSettingsStoreImpl) Update(dir string, mutate func(*settings.Settings) error) error {
+	return settings.Update(dir, mutate)
 }
