@@ -102,9 +102,13 @@ func Path(dir string) string {
 // parsed, or that carries an unsupported schema version, yields the defaults
 // with SourceCorrupt plus the parse error so the UI can explain it. Other IO
 // errors also fall back, because starting with defaults beats refusing to run.
+//
+// The read goes through ReadFileStable: the other process replaces the file
+// atomically, and the brief absence of the target name during a replacement
+// must not be mistaken for "no settings file".
 func Load(dir string) (Settings, Source, error) {
 	path := Path(dir)
-	data, err := os.ReadFile(path)
+	data, err := fsatomic.ReadFileStable(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Settings{}.withDefaults(), SourceDefault, nil
@@ -138,9 +142,15 @@ func Save(dir string, s Settings) error {
 
 // Update applies mutate to the settings on disk and saves the result, so a
 // writer that owns one field cannot reset the others.
+//
+// A corrupt file is replaced with the mutated defaults; a file that merely
+// could not be read is an error, never a reason to overwrite it.
 func Update(dir string, mutate func(*Settings) error) error {
-	s, _, err := Load(dir)
+	s, source, err := Load(dir)
 	if err != nil {
+		if source != SourceCorrupt {
+			return err
+		}
 		// A corrupt file falls back to defaults; the save below replaces it.
 		s = Settings{}.withDefaults()
 	}

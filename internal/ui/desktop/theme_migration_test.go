@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/mr-dadong/Xift/internal/ipc"
+	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
 
 // cornerColor reads one pixel as an opaque color.
@@ -76,5 +77,27 @@ func TestDesktopViewsHaveNoColorLiterals(t *testing.T) {
 	}
 	if len(offenders) > 0 {
 		t.Errorf("color literals outside theme.go: %v", offenders)
+	}
+}
+
+// TestSettingsModalSharesThePalette proves the dialog panel, not just the
+// window behind it, repaints with the appearance.
+func TestSettingsModalSharesThePalette(t *testing.T) {
+	app, _, _, _ := newTestAppWithRows(t, nil)
+	app.ShowMain()
+	app.ToggleSettings()
+
+	tt := ui.NewTesterWith(app.renderView, 900, 560, ui.TesterOptions{Dark: true})
+	tt.Frame()
+	// Center of the dialog, clear of its nav column and content rows.
+	if got := cornerColor(tt, 0.5, 0.5); got != darkPalette().panel {
+		t.Errorf("dark dialog center = %v, want panel %v", got, darkPalette().panel)
+	}
+
+	tt.SetDark(false)
+	app.SetThemeMode(settings.ThemeLight)
+	tt.Frame()
+	if got := cornerColor(tt, 0.5, 0.5); got != lightPalette().panel {
+		t.Errorf("light dialog center = %v, want panel %v", got, lightPalette().panel)
 	}
 }

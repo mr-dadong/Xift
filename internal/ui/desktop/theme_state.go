@@ -90,6 +90,13 @@ func (a *App) SetThemeModePersisted(mode string) error {
 		a.SetSettingsStatus("已生效，但保存到磁盘失败："+err.Error(), false)
 		return err
 	}
+	// The save replaced a damaged file with valid settings, so the corrupt
+	// warning no longer describes the file on disk.
+	a.mu.Lock()
+	if a.settingsSource == "corrupt" {
+		a.settingsSource = "file"
+	}
+	a.mu.Unlock()
 	a.SetSettingsStatus("外观已切换："+themeModeLabel(mode), true)
 	return nil
 }
