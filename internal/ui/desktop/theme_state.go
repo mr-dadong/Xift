@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"github.com/egoist/mygo/ui"
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
 
@@ -84,9 +83,4 @@ func (a *App) SetThemeModePersisted(mode string) error {
 	}
 	a.SetSettingsStatus("外观已切换："+themeModeLabel(mode), true)
 	return nil
-}
-
-// themePaletteForRender exposes the palette the frame draws with.
-func (a *App) themePaletteForRender(c *ui.Context) palette {
-	return paletteFor(a.ThemeModeForRender(), c.Theme().Dark)
 }
