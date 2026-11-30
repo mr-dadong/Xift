@@ -44,6 +44,17 @@ type IndexStatus struct {
 	IndexedNodes  uint64 `json:"indexed_nodes"`
 	CurrentVolume string `json:"current_volume,omitempty"`
 	LastError     string `json:"last_error,omitempty"`
+	// Volumes reports the probed collection tier per volume. It is an additive
+	// optional field: older clients ignore it and older daemons omit it.
+	Volumes []VolumeScanStatus `json:"volumes,omitempty"`
+}
+
+// VolumeScanStatus is the collection tier chosen for one volume, plus the
+// reason the tier was downgraded when it was.
+type VolumeScanStatus struct {
+	Root   string `json:"root"`
+	Mode   string `json:"mode"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // AdminIndex is implemented by the daemon's first-scan supervisor.
