@@ -494,6 +494,13 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			if out.Index.LastError != "" {
 				fmt.Fprintf(stdout, "IndexLastError:   %s\n", out.Index.LastError)
 			}
+			for _, v := range out.Index.Volumes {
+				if v.Reason != "" {
+					fmt.Fprintf(stdout, "IndexMode %-7s %s (reason: %s)\n", v.Root, v.Mode, v.Reason)
+					continue
+				}
+				fmt.Fprintf(stdout, "IndexMode %-7s %s\n", v.Root, v.Mode)
+			}
 		}
 		return 0
 	}

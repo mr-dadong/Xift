@@ -5,9 +5,11 @@ package windows
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"unicode/utf16"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -135,7 +137,7 @@ func (p *Provider) inspectDrive(rootStr string, volID uint16) (provider.VolumeIn
 		rootKey = defaultNTFSRootFRN
 	}
 
-	return provider.VolumeInfo{
+	vol := provider.VolumeInfo{
 		VolID:           volID,
 		RootPath:        strings.TrimSuffix(rootStr, `\`),
 		FSType:          fsType,
@@ -144,7 +146,71 @@ func (p *Provider) inspectDrive(rootStr string, volID uint16) (provider.VolumeIn
 		ReadOnly:        (fsFlags & windows.FILE_READ_ONLY_VOLUME) != 0,
 		CaseInsensitive: true,
 		SupportsJournal: isNTFS,
-	}, true
+	}
+	vol.ScanMode, vol.ScanReason = probeVolumeCaps(vol.RootPath, vol.FSType)
+	return vol, true
+}
+
+// probeVolumeCaps decides which read-only collection tier a volume supports by
+// exercising the primitives themselves instead of matching a filesystem name.
+// Both probes are strictly read-only: the volume handle requests GENERIC_READ
+// (never write access) and the batch probe only lists a directory.
+//
+// It never fails: an unusable tier downgrades to the next one and the returned
+// reason code explains the downgrade for status reporting.
+func probeVolumeCaps(rootPath, fsType string) (provider.ScanMode, string) {
+	reason := ""
+	if letter, isDrive := extractDriveLetterRoot(rootPath); isDrive {
+		if h, err := openVolumeReadOnly(letter, false); err == nil {
+			if _, qErr := queryUSNJournal(h, false); qErr == nil {
+				if probeJournalEnum(h) {
+					windows.CloseHandle(h)
+					return provider.ScanModeJournal, ""
+				}
+				reason = "enum_unsupported"
+			} else {
+				reason = "journal_inactive"
+			}
+			windows.CloseHandle(h)
+		} else if errors.Is(err, provider.ErrPermissionDenied) {
+			reason = "no_privilege"
+		} else {
+			reason = "volume_unreadable"
+		}
+	} else {
+		reason = "not_a_drive_root"
+		_ = fsType
+	}
+	if batchEnumAvailable(rootPath) {
+		return provider.ScanModeBatch, reason
+	}
+	if reason == "" {
+		reason = "enum_unsupported"
+	}
+	return provider.ScanModeBasic, reason
+}
+
+// probeJournalEnum verifies FSCTL_ENUM_USN_DATA works on an open volume handle
+// by requesting a single small batch. An empty volume is still a success.
+func probeJournalEnum(h windows.Handle) bool {
+	in := mftEnumDataV0{StartFileReferenceNumber: 0, LowUsn: 0, HighUsn: math.MaxInt64}
+	buf := make([]byte, 4096)
+	var returned uint32
+	err := windows.DeviceIoControl(
+		h,
+		fsctlEnumUsnData,
+		(*byte)(unsafe.Pointer(&in)),
+		uint32(unsafe.Sizeof(in)),
+		&buf[0],
+		uint32(len(buf)),
+		&returned,
+		nil,
+	)
+	if err == nil {
+		return returned > 8
+	}
+	// An empty volume reports EOF; the primitive itself is still supported.
+	return errors.Is(err, windows.ERROR_HANDLE_EOF)
 }
 
 // FullScan performs a read-only full scan of vol.
@@ -159,7 +225,7 @@ func (p *Provider) FullScan(ctx context.Context, vol provider.VolumeInfo, writer
 		defer restore()
 	}
 
-	if letter, isDrive := extractDriveLetterRoot(vol.RootPath); isDrive && strings.EqualFold(vol.FSType, "NTFS") {
+	if letter, isDrive := extractDriveLetterRoot(vol.RootPath); isDrive && vol.EffectiveScanMode() == provider.ScanModeJournal {
 		cursor, err := p.scanNTFSMFT(ctx, vol, letter, writer)
 		if err == nil {
 			return cursor, nil
@@ -193,7 +259,7 @@ func (p *Provider) Watch(ctx context.Context, vol provider.VolumeInfo, sinceCurs
 		defer restore()
 	}
 
-	if letter, isDrive := extractDriveLetterRoot(vol.RootPath); isDrive && strings.EqualFold(vol.FSType, "NTFS") {
+	if letter, isDrive := extractDriveLetterRoot(vol.RootPath); isDrive && vol.EffectiveScanMode() == provider.ScanModeJournal {
 		err := p.watchUSNJournal(ctx, vol, letter, sinceCursor, out)
 		if err == nil || !errors.Is(err, provider.ErrPermissionDenied) {
 			return err

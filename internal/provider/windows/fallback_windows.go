@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"hash/fnv"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,7 +16,6 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/mr-dadong/Xift/internal/filter"
 	"github.com/mr-dadong/Xift/internal/provider"
 	"github.com/mr-dadong/Xift/internal/storage"
 )
@@ -188,160 +185,6 @@ func winAttrsToFlags(attrs uint32, isDir bool) uint16 {
 		fl |= storage.FlagSymlink
 	}
 	return fl
-}
-
-// scanDirectoryTopDown performs strictly read-only top-down early-stop scanning with Pruner,
-// skipping directory junctions/reparse points to prevent infinite cycles.
-func (p *Provider) scanDirectoryTopDown(
-	ctx context.Context,
-	vol provider.VolumeInfo,
-	rootPath string,
-	rootKey uint64,
-	emitRoot bool,
-	writer provider.SegmentWriter,
-	cache *pathKeyCache,
-) error {
-	cleanRoot := filepath.Clean(rootPath)
-	if rootKey == 0 {
-		if k, _, _, _, ok := getFileKeyAndMetaReadOnly(cleanRoot); ok && k != 0 {
-			rootKey = k
-		} else {
-			rootKey = fallbackPathHash(cleanRoot)
-		}
-	}
-
-	rootName := filepath.Base(cleanRoot)
-	if rootName == "" || rootName == "." || rootName == `\` {
-		rootName = cleanRoot
-	}
-	if emitRoot {
-		if err := writer.WriteRecord(provider.ScanRecord{
-			VolID:     vol.VolID,
-			NodeKey:   rootKey,
-			ParentKey: rootKey,
-			Name:      rootName,
-			Flags:     storage.FlagDir,
-		}); err != nil {
-			return err
-		}
-	}
-	if cache != nil {
-		cache.put("", cachedPathEntry{nodeKey: rootKey, parentKey: rootKey, isDir: true})
-	}
-
-	rules := p.pruner.Rules()
-	ignoreStack := filter.NewIgnoreStack(rules.CaseInsensitive(), rules.GitignoreIgnoreFiles())
-
-	var walk func(diskDir, relDir string, parentKey uint64, depth int, parentSystem bool) error
-	walk = func(diskDir, relDir string, parentKey uint64, depth int, parentSystem bool) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		entries, err := os.ReadDir(diskDir)
-		if err != nil {
-			if depth == 1 && diskDir == cleanRoot {
-				if errors.Is(err, fs.ErrPermission) {
-					return provider.ErrPermissionDenied
-				}
-				return err
-			}
-			// Gracefully skip unreadable subdirectories without aborting scan.
-			return nil
-		}
-
-		names := make([]string, len(entries))
-		for i, ent := range entries {
-			names[i] = ent.Name()
-		}
-		scope := p.pruner.EnterDirIgnoreScope(ignoreStack, diskDir, relDir, names)
-		defer ignoreStack.RestoreScope(scope)
-
-		for _, ent := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			name := ent.Name()
-			fullPath := filepath.Join(diskDir, name)
-			relPath := name
-			if relDir != "" {
-				relPath = relDir + "/" + name
-			}
-
-			key, size, modTime, attrs, okMeta := getFileKeyAndMetaReadOnly(fullPath)
-			isReparse := (attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0) ||
-				ent.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 ||
-				(!okMeta && isReparsePointPath(fullPath))
-			isDir := ent.IsDir()
-			if okMeta {
-				isDir = (attrs & windows.FILE_ATTRIBUTE_DIRECTORY) != 0
-			}
-			if !okMeta || key == 0 {
-				key = fallbackPathHash(relPath)
-				if info, iErr := ent.Info(); iErr == nil {
-					size = info.Size()
-					modTime = info.ModTime().UnixNano()
-				}
-			}
-
-			var extraFlags uint16
-			if attrs&windows.FILE_ATTRIBUTE_HIDDEN != 0 {
-				extraFlags |= storage.FlagHidden
-			}
-			if isReparse {
-				extraFlags |= storage.FlagSymlink
-			}
-
-			if isDir {
-				dec := p.pruner.EvalTopDownDir(vol.VolID, key, name, relPath, depth, parentSystem, ignoreStack)
-				if !dec.Keep {
-					continue
-				}
-				if err := writer.WriteRecord(provider.ScanRecord{
-					VolID:     vol.VolID,
-					NodeKey:   key,
-					ParentKey: parentKey,
-					Name:      name,
-					Flags:     dec.Flags | extraFlags,
-					ModTime:   modTime,
-				}); err != nil {
-					return err
-				}
-				if cache != nil {
-					cache.put(relPath, cachedPathEntry{nodeKey: key, parentKey: parentKey, isDir: true})
-				}
-				// Never descend into junctions / symlinks (reparse points) to prevent cycles.
-				if dec.Descend && !isReparse {
-					childSys := (dec.Flags & storage.FlagSystem) != 0
-					if err := walk(fullPath, relPath, key, depth+1, childSys); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-
-			dec := p.pruner.EvalTopDownFile(name, relPath, parentSystem, ignoreStack)
-			if !dec.Keep {
-				continue
-			}
-			if err := writer.WriteRecord(provider.ScanRecord{
-				VolID:     vol.VolID,
-				NodeKey:   key,
-				ParentKey: parentKey,
-				Name:      name,
-				Flags:     dec.Flags | extraFlags,
-				Size:      size,
-				ModTime:   modTime,
-			}); err != nil {
-				return err
-			}
-			if cache != nil {
-				cache.put(relPath, cachedPathEntry{nodeKey: key, parentKey: parentKey, isDir: false})
-			}
-		}
-		return nil
-	}
-
-	return walk(cleanRoot, "", rootKey, 1, false)
 }
 
 // watchDirectoryChanges monitors a non-NTFS volume or unprivileged directory strictly read-only

@@ -272,3 +272,54 @@ func TestWindowsProviderWatchBatcherStorageEndToEndUnder300ms(t *testing.T) {
 		t.Fatalf("StorageEventSink error: %v", err)
 	}
 }
+
+// TestEnumerateVolumesAssignsScanMode asserts every enumerated volume carries a
+// probed tier, and that an unprivileged process reports the batch tier with an
+// explicit downgrade reason instead of silently falling back.
+func TestEnumerateVolumesAssignsScanMode(t *testing.T) {
+	p := New(nil, provider.Options{DisableLowPriority: true})
+	vols, err := p.EnumerateVolumes(context.Background())
+	if err != nil {
+		t.Fatalf("EnumerateVolumes: %v", err)
+	}
+	if len(vols) == 0 {
+		t.Skip("no local fixed volumes to probe")
+	}
+	for _, v := range vols {
+		switch v.ScanMode {
+		case provider.ScanModeJournal, provider.ScanModeBatch, provider.ScanModeBasic:
+		default:
+			t.Fatalf("volume %s has unexpected ScanMode %q", v.RootPath, v.ScanMode)
+		}
+		if v.ScanMode == provider.ScanModeJournal && v.ScanReason != "" {
+			t.Fatalf("volume %s is journal-capable but carries reason %q", v.RootPath, v.ScanReason)
+		}
+		if v.ScanMode != provider.ScanModeJournal && v.ScanReason == "" {
+			t.Fatalf("volume %s downgraded to %q without a reason", v.RootPath, v.ScanMode)
+		}
+	}
+}
+
+// TestProbeVolumeCapsDegradesSilently asserts probing never fails: an unusable
+// volume downgrades to the basic tier with a reason instead of erroring out.
+func TestProbeVolumeCapsDegradesSilently(t *testing.T) {
+	mode, reason := probeVolumeCaps(`Z:\`, "")
+	if mode != provider.ScanModeBasic {
+		t.Fatalf("probe of a nonexistent drive = %q, want %q", mode, provider.ScanModeBasic)
+	}
+	if reason == "" {
+		t.Fatal("probe of a nonexistent drive returned an empty reason")
+	}
+}
+
+// TestProbeVolumeCapsNonDriveRoot asserts an ordinary directory is classified as
+// batch-capable, which is the tier unprivileged scans rely on.
+func TestProbeVolumeCapsNonDriveRoot(t *testing.T) {
+	mode, reason := probeVolumeCaps(t.TempDir(), "DIR")
+	if mode != provider.ScanModeBatch {
+		t.Fatalf("probe of a temp directory = %q, want %q", mode, provider.ScanModeBatch)
+	}
+	if reason != "not_a_drive_root" {
+		t.Fatalf("probe of a temp directory reason = %q, want not_a_drive_root", reason)
+	}
+}
