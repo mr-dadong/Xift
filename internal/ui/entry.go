@@ -128,6 +128,7 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 		}
 		initialHotkey := loaded.Hotkey
 		adapter.SetInitialHotkey(initialHotkey)
+		mygo.Theme.SetSource(themeSourceForMode(loaded.Theme))
 
 		st := adapter.Start(platform.Callbacks{
 			OnShowMain: func() {
@@ -199,6 +200,7 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 	// persisted value and asks the tray host to rebind.
 	settingsDir := storage.DefaultDataDir()
 	app.LoadSettings(settingsDir, desktop.NewFileSettingsStore(), nil)
+	mygo.Theme.SetSource(themeSourceForMode(app.ThemeMode()))
 	app.SetHotkeyRequester(func(acc string) (string, error) {
 		// The tray host owns the OS bind; emit a request and let the host answer
 		// with a set-hotkey command. Validation already happened above.
