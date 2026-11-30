@@ -40,6 +40,7 @@ type QueryBackend struct {
 	rulesPath      string
 	l2             AdminL2
 	watch          AdminWatch
+	index          AdminIndex
 	govMu          sync.Mutex
 	totalColdReads atomic.Int64
 }

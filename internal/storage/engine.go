@@ -50,6 +50,7 @@ type Options struct {
 // OpenStats reports diagnostic metrics collected during Engine cold start.
 type OpenStats struct {
 	ReplayedWALCount      int
+	SkippedWALReplay      int
 	TruncatedWALBytes     int
 	OrphanSegmentsRemoved int
 	OpenDuration          time.Duration
@@ -66,10 +67,15 @@ type Engine struct {
 	mu               sync.RWMutex
 	closed           bool
 	denseBuildActive bool
-	manifest         *Manifest
-	extPool          *ExtPool
-	wal              *WAL
-	segments         []*Segment // ordered oldest (base) -> newest (deltas)
+	// deferredBatches holds ApplyBatch calls received while a dense segment is
+	// being built. They are applied after the build commits (or aborts), so
+	// concurrent watch events never allocate NodeIDs inside the segment's range
+	// and never observe a parent that is still inside the builder.
+	deferredBatches [][]Mutation
+	manifest        *Manifest
+	extPool         *ExtPool
+	wal             *WAL
+	segments        []*Segment // ordered oldest (base) -> newest (deltas)
 	// snapshots holds mounted read-only snapshot packages. They participate in
 	// queries through AcquireSnapshot but are never compacted or tombstoned.
 	snapshots  []*snapshotMount
@@ -319,8 +325,16 @@ func Open(dataDir string, opts Options) (*Engine, error) {
 		e.mem.EnableInverted()
 	}
 
+	skippedReplay := 0
 	for i := range replayed {
 		if err := e.applyMutationLocked(replayed[i]); err != nil {
+			// Older builds logged mutations whose parent was not indexed yet.
+			// They cannot be placed now either; skip them instead of making the
+			// whole index unopenable.
+			if errors.Is(err, ErrParentNotFound) {
+				skippedReplay++
+				continue
+			}
 			_ = e.Close()
 			return nil, fmt.Errorf("replay wal[%d]: %w", i, err)
 		}
@@ -339,6 +353,7 @@ func Open(dataDir string, opts Options) (*Engine, error) {
 
 	e.openStats = OpenStats{
 		ReplayedWALCount:      len(replayed),
+		SkippedWALReplay:      skippedReplay,
 		TruncatedWALBytes:     truncatedBytes,
 		OrphanSegmentsRemoved: orphansRemoved,
 		OpenDuration:          time.Since(start),
@@ -418,6 +433,10 @@ func (e *Engine) BeginDenseSegment() (*SegmentBuilder, error) {
 	b.onAbort = func() {
 		e.mu.Lock()
 		e.denseBuildActive = false
+		if len(e.deferredBatches) > 0 {
+			// Best effort: a failure keeps the batches queued for the next ApplyBatch.
+			_ = e.applyDeferredLocked()
+		}
 		e.mu.Unlock()
 	}
 	return b, nil
@@ -609,7 +628,57 @@ func (e *Engine) CommitSegment(meta SegmentMeta, cursor *VolumeCursor) error {
 	e.manifest = nextManifest
 	e.segments = append(e.segments, seg)
 	e.writeGen++
-	return e.wal.Reset(nextManifest.WALGeneration)
+	if err := e.wal.Reset(nextManifest.WALGeneration); err != nil {
+		return err
+	}
+	// The segment is durable at this point. Watch mutations received during the
+	// build are now placeable; if flushing them fails, keep them queued for the
+	// next ApplyBatch instead of reporting a committed segment as failed.
+	_ = e.applyDeferredLocked()
+	return nil
+}
+
+// applyDeferredLocked applies batches queued while a dense build was active.
+// Batches that fail midway stay queued from the failing batch onward and are
+// retried by the next ApplyBatch; already-applied mutations are idempotent.
+func (e *Engine) applyDeferredLocked() error {
+	if len(e.deferredBatches) == 0 {
+		return nil
+	}
+	batches := e.deferredBatches
+	e.deferredBatches = nil
+	for i, muts := range batches {
+		accepted, err := e.filterPlaceableMutationsLocked(muts)
+		if err != nil {
+			e.deferredBatches = batches[i:]
+			return err
+		}
+		if len(accepted) == 0 {
+			continue
+		}
+		if err := e.wal.AppendBatch(accepted); err != nil {
+			e.deferredBatches = batches[i:]
+			return err
+		}
+		e.ensureMemWritableLocked()
+		for j := range accepted {
+			if err := e.applyMutationLocked(accepted[j]); err != nil {
+				if errors.Is(err, ErrParentNotFound) {
+					// Defense in depth: the record is already in the WAL and
+					// Open skips it, so skip it here too instead of retrying
+					// this batch forever.
+					continue
+				}
+				e.deferredBatches = batches[i:]
+				return err
+			}
+		}
+		e.writeGen++
+	}
+	if e.opts.AutoFlush && e.mem.EntryCount() >= e.opts.MemTableFlushThreshold {
+		return e.flushLocked()
+	}
+	return nil
 }
 
 func (e *Engine) ensureMemWritableLocked() {
@@ -641,12 +710,36 @@ func (e *Engine) ApplyBatch(muts []Mutation) error {
 		return ErrClosed
 	}
 
-	if err := e.wal.AppendBatch(muts); err != nil {
+	if e.denseBuildActive {
+		batch := make([]Mutation, len(muts))
+		copy(batch, muts)
+		e.deferredBatches = append(e.deferredBatches, batch)
+		return nil
+	}
+	if len(e.deferredBatches) > 0 {
+		if err := e.applyDeferredLocked(); err != nil {
+			return err
+		}
+	}
+
+	accepted, err := e.filterPlaceableMutationsLocked(muts)
+	if err != nil {
+		return err
+	}
+	if len(accepted) == 0 {
+		return nil
+	}
+	if err := e.wal.AppendBatch(accepted); err != nil {
 		return err
 	}
 	e.ensureMemWritableLocked()
-	for i := range muts {
-		if err := e.applyMutationLocked(muts[i]); err != nil {
+	for i := range accepted {
+		if err := e.applyMutationLocked(accepted[i]); err != nil {
+			if errors.Is(err, ErrParentNotFound) {
+				// The WAL record is replayed-skippable; keep the rest of the
+				// batch usable rather than failing the whole apply.
+				continue
+			}
 			return err
 		}
 	}
@@ -656,6 +749,101 @@ func (e *Engine) ApplyBatch(muts []Mutation) error {
 		return e.flushLocked()
 	}
 	return nil
+}
+
+// batchNodeState tracks how a NodeKey will look after the accepted prefix of a
+// batch, so parent validation matches what applyMutationLocked will observe.
+type batchNodeState uint8
+
+const (
+	batchNodeAbsent batchNodeState = iota + 1 // deleted or created as a non-directory
+	batchNodeDir
+)
+
+// filterPlaceableMutationsLocked drops mutations whose target parent will not
+// be a live directory when their turn comes: creates, renames and directory
+// moves. Such mutations only arise from out-of-order watch events (a child
+// reported before its parent is indexed) or from a partial index; writing them
+// to the WAL would make every later Open fail during replay with
+// ErrParentNotFound. They are skipped and the scan/cursor catch-up supplies the
+// state instead.
+func (e *Engine) filterPlaceableMutationsLocked(muts []Mutation) ([]Mutation, error) {
+	states := make(map[uint16]map[uint64]batchNodeState)
+	stateFor := func(volID uint16, key uint64) (batchNodeState, bool) {
+		vol := states[volID]
+		if vol == nil {
+			return 0, false
+		}
+		st, ok := vol[key]
+		return st, ok
+	}
+	setState := func(volID uint16, key uint64, st batchNodeState) {
+		vol := states[volID]
+		if vol == nil {
+			vol = make(map[uint64]batchNodeState)
+			states[volID] = vol
+		}
+		vol[key] = st
+	}
+
+	parentKey := func(m Mutation) uint64 {
+		switch m.Op {
+		case OpCreate:
+			return m.ParentKey
+		case OpRename:
+			if m.NewParentKey != 0 {
+				return m.NewParentKey
+			}
+			return m.ParentKey
+		case OpMoveDir:
+			return m.NewParentKey
+		default:
+			return 0
+		}
+	}
+
+	accepted := make([]Mutation, 0, len(muts))
+	for _, m := range muts {
+		if pk := parentKey(m); pk != 0 && pk != m.NodeKey {
+			placeable := false
+			if st, known := stateFor(m.VolID, pk); known {
+				placeable = st == batchNodeDir
+			} else {
+				ok, err := e.liveKeyIsDirLocked(m.VolID, pk)
+				if err != nil {
+					return nil, err
+				}
+				placeable = ok
+			}
+			if !placeable {
+				continue
+			}
+		}
+		accepted = append(accepted, m)
+
+		switch m.Op {
+		case OpCreate:
+			st := batchNodeAbsent
+			if m.Flags&FlagDir != 0 {
+				st = batchNodeDir
+			}
+			setState(m.VolID, m.NodeKey, st)
+		case OpDelete:
+			setState(m.VolID, m.NodeKey, batchNodeAbsent)
+		}
+	}
+	return accepted, nil
+}
+
+func (e *Engine) liveKeyIsDirLocked(volID uint16, nodeKey uint64) (bool, error) {
+	_, node, _, _, ok, err := e.findLiveFullByKeyLocked(volID, nodeKey)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	return node.Flags&FlagDir != 0, nil
 }
 
 func (e *Engine) applyMutationLocked(m Mutation) error {

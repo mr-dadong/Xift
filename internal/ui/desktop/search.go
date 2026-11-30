@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"sync"
@@ -16,7 +17,8 @@ const (
 	// MaxPageSize is the hard upper bound per FetchViewport RPC.
 	MaxPageSize uint16 = 100
 
-	defaultRequestTimeout = 10 * time.Second
+	defaultRequestTimeout    = 10 * time.Second
+	defaultIndexPollInterval = time.Second
 )
 
 // SearchClient abstracts the IPC client methods used by SearchController.
@@ -43,11 +45,12 @@ func NewIPCDialer(endpoint, clientName string) DialFunc {
 
 // SearchConfig configures a SearchController.
 type SearchConfig struct {
-	Dial           DialFunc
-	PageSize       uint16
-	PathSep        byte
-	RequestTimeout time.Duration
-	OnChange       func()
+	Dial              DialFunc
+	PageSize          uint16
+	PathSep           byte
+	RequestTimeout    time.Duration
+	IndexPollInterval time.Duration
+	OnChange          func()
 }
 
 // SearchSnapshot is an immutable view of the current search state for the UI thread.
@@ -66,6 +69,11 @@ type SearchSnapshot struct {
 	Loading      bool
 	Disconnected bool
 	Error        string
+	// Indexing reports that the daemon is building its first index.
+	Indexing     bool
+	IndexedNodes uint64
+	IndexDone    bool
+	IndexError   string
 }
 
 // RowAt returns the materialized row for global virtual index idx if it resides
@@ -89,11 +97,12 @@ func (s SearchSnapshot) RowAt(idx int) (ipc.ViewportRow, bool) {
 // goroutines while isolating UI state by (queryGen, pageSeq) so stale responses can never
 // overwrite newer queries or pages.
 type SearchController struct {
-	dial           DialFunc
-	pageSize       uint16
-	pathSep        byte
-	requestTimeout time.Duration
-	onChange       func()
+	dial              DialFunc
+	pageSize          uint16
+	pathSep           byte
+	requestTimeout    time.Duration
+	indexPollInterval time.Duration
+	onChange          func()
 
 	mu           sync.Mutex
 	client       SearchClient
@@ -115,6 +124,14 @@ type SearchController struct {
 	disconnected bool
 	errMsg       string
 
+	indexing         bool
+	indexedNodes     uint64
+	indexDone        bool
+	indexErr         string
+	indexWasScanning bool
+	indexPollCancel  context.CancelFunc
+	indexPollGen     uint64
+
 	queryCancel context.CancelFunc
 	pageCancel  context.CancelFunc
 }
@@ -130,12 +147,17 @@ func NewSearchController(cfg SearchConfig) *SearchController {
 	if timeout <= 0 {
 		timeout = defaultRequestTimeout
 	}
+	pollInterval := cfg.IndexPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultIndexPollInterval
+	}
 	return &SearchController{
-		dial:           cfg.Dial,
-		pageSize:       ps,
-		pathSep:        sep,
-		requestTimeout: timeout,
-		onChange:       cfg.OnChange,
+		dial:              cfg.Dial,
+		pageSize:          ps,
+		pathSep:           sep,
+		requestTimeout:    timeout,
+		indexPollInterval: pollInterval,
+		onChange:          cfg.OnChange,
 	}
 }
 
@@ -208,6 +230,8 @@ func (s *SearchController) Disconnect() {
 	}
 	s.queryGen++
 	s.pageSeq++
+	s.stopIndexPollingLocked()
+	s.indexing = false
 	client := s.client
 	sid := s.sessionID
 	s.client = nil
@@ -248,6 +272,7 @@ func (s *SearchController) Close() {
 		s.pageCancel()
 		s.pageCancel = nil
 	}
+	s.stopIndexPollingLocked()
 	client := s.client
 	sid := s.sessionID
 	s.client = nil
@@ -407,6 +432,7 @@ func (s *SearchController) runQuery(ctx context.Context, cancel context.CancelFu
 		s.loading = false
 		s.mu.Unlock()
 		s.notify()
+		s.refreshIndexStatus(ctx, client, gen)
 		return
 	}
 	fetchLimit := s.pageSize
@@ -472,10 +498,14 @@ func (s *SearchController) commitError(gen, pseq uint64, err error, disconnected
 		s.total = 0
 		s.truncated = false
 		s.sessionID = 0
+		s.indexing = false
 	}
 	s.mu.Unlock()
 
 	s.notify()
+	if disconnected {
+		s.startIndexPolling()
+	}
 }
 
 // Snapshot returns a copy of the current search state safe for rendering on the UI thread.
@@ -503,12 +533,167 @@ func (s *SearchController) Snapshot() SearchSnapshot {
 		Loading:      s.loading,
 		Disconnected: s.disconnected,
 		Error:        s.errMsg,
+		Indexing:     s.indexing,
+		IndexedNodes: s.indexedNodes,
+		IndexDone:    s.indexDone,
+		IndexError:   s.indexErr,
 	}
 }
 
 func (s *SearchController) notify() {
 	if s.onChange != nil {
 		s.onChange()
+	}
+}
+
+// indexAdminClient is the optional admin surface used to read first-scan progress.
+type indexAdminClient interface {
+	Admin(ctx context.Context, op string, payload []byte) ([]byte, error)
+}
+
+// refreshIndexStatus reads index.status once after an empty result so the UI can
+// show progress while the daemon is still building its first index.
+func (s *SearchController) refreshIndexStatus(ctx context.Context, client SearchClient, gen uint64) {
+	ac, ok := client.(indexAdminClient)
+	if !ok {
+		return
+	}
+	payload, err := ac.Admin(ctx, "index.status", nil)
+	if err != nil {
+		return
+	}
+	var st ipc.IndexStatus
+	if json.Unmarshal(payload, &st) != nil {
+		return
+	}
+	s.applyIndexStatus(st, gen)
+	if st.Scanning {
+		s.startIndexPolling()
+	}
+}
+
+// startIndexPolling starts one background 1s index.status poller.
+func (s *SearchController) startIndexPolling() {
+	s.mu.Lock()
+	if s.closed || s.indexPollCancel != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.indexPollCancel = cancel
+	s.indexPollGen++
+	gen := s.indexPollGen
+	interval := s.indexPollInterval
+	s.mu.Unlock()
+
+	go s.runIndexPolling(ctx, cancel, gen, interval)
+}
+
+func (s *SearchController) runIndexPolling(ctx context.Context, cancel context.CancelFunc, gen uint64, interval time.Duration) {
+	defer cancel()
+	defer func() {
+		s.mu.Lock()
+		if s.indexPollGen == gen {
+			s.indexPollCancel = nil
+		}
+		s.mu.Unlock()
+	}()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if s.pollIndexOnce(ctx) {
+			return
+		}
+	}
+}
+
+// pollIndexOnce refreshes the index state; it returns true when polling should stop.
+func (s *SearchController) pollIndexOnce(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(parent, s.requestTimeout)
+	defer cancel()
+
+	client, err := s.ensureClient(ctx)
+	if err != nil {
+		// Keep polling: the tray host may still be starting the daemon.
+		return false
+	}
+	ac, ok := client.(indexAdminClient)
+	if !ok {
+		return true
+	}
+	payload, err := ac.Admin(ctx, "index.status", nil)
+	if err != nil {
+		var rpcErr *ipc.RPCError
+		if errors.As(err, &rpcErr) {
+			// Older daemons reject the op; stop polling instead of spinning.
+			return true
+		}
+		// The daemon went away mid-scan. Drop the connection and keep polling so
+		// the supervisor's replacement is picked up, showing the retry state.
+		s.dropClient(client)
+		s.mu.Lock()
+		if !s.closed {
+			s.indexing = false
+			s.disconnected = true
+			s.errMsg = err.Error()
+		}
+		s.mu.Unlock()
+		s.notify()
+		return false
+	}
+	var st ipc.IndexStatus
+	if json.Unmarshal(payload, &st) != nil {
+		return true
+	}
+	s.applyIndexStatus(st, 0)
+	return !st.Scanning
+}
+
+// applyIndexStatus updates the snapshot and replays the current query once when
+// a scan finishes (or when the daemon becomes reachable again). gen == 0 applies
+// to the current query generation.
+func (s *SearchController) applyIndexStatus(st ipc.IndexStatus, gen uint64) {
+	s.mu.Lock()
+	if s.closed || (gen != 0 && gen != s.queryGen) {
+		s.mu.Unlock()
+		return
+	}
+	wasScanning := s.indexWasScanning
+	wasDisconnected := s.disconnected
+	s.indexing = st.Scanning
+	s.indexedNodes = st.IndexedNodes
+	s.indexDone = st.Done
+	s.indexErr = st.LastError
+	if st.Scanning {
+		s.indexWasScanning = true
+	}
+	// A successful admin reply proves the daemon is reachable now.
+	s.disconnected = false
+	s.errMsg = ""
+	text, sort, desc := s.queryText, s.sort, s.desc
+	replay := !st.Scanning && text != "" && ((wasScanning && st.Done) || wasDisconnected)
+	if replay {
+		s.indexWasScanning = false
+	}
+	s.mu.Unlock()
+
+	s.notify()
+	if replay {
+		s.SetQuery(text, sort, desc)
+	}
+}
+
+func (s *SearchController) stopIndexPollingLocked() {
+	if s.indexPollCancel != nil {
+		s.indexPollCancel()
+		s.indexPollCancel = nil
+		s.indexPollGen++
 	}
 }
 

@@ -38,6 +38,7 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		endpoint    string
 		enableL2    bool
 		enableWatch bool
+		enableFirst bool
 		showVersion bool
 	)
 	fs := flag.NewFlagSet("xift daemon", flag.ContinueOnError)
@@ -46,6 +47,7 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&endpoint, "endpoint", "", "IPC endpoint override (default: per-user local endpoint)")
 	fs.BoolVar(&enableL2, "l2", false, "enable the whitelisted L2 content index")
 	fs.BoolVar(&enableWatch, "watch", true, "deliver live kernel file events to the index")
+	fs.BoolVar(&enableFirst, "first-scan", true, "build the initial index in the background when it is empty")
 	fs.BoolVar(&showVersion, "version", false, "print build version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -61,7 +63,7 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := daemonConfig(ctx, dataDir, endpoint, enableL2, enableWatch)
+	cfg, err := daemonConfig(ctx, dataDir, endpoint, enableL2, enableWatch, enableFirst)
 	if err != nil {
 		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
 		return 1
@@ -77,9 +79,9 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // the same pruning rules as `xift index`, enumerates volumes, and wires the
 // content-index scanner; otherwise no provider is created and no user file is
 // touched.
-func daemonConfig(ctx context.Context, dataDir, endpoint string, enableL2, enableWatch bool) (Config, error) {
+func daemonConfig(ctx context.Context, dataDir, endpoint string, enableL2, enableWatch, enableFirstScan bool) (Config, error) {
 	cfg := Config{DataDir: dataDir, Endpoint: endpoint}
-	if !enableL2 && !enableWatch {
+	if !enableL2 && !enableWatch && !enableFirstScan {
 		return cfg, nil
 	}
 	if dataDir == "" {
@@ -114,6 +116,9 @@ func daemonConfig(ctx context.Context, dataDir, endpoint string, enableL2, enabl
 	}
 	if enableWatch {
 		cfg.Watch = &WatchConfig{Provider: prov, Volumes: vols, Enabled: true}
+	}
+	if enableFirstScan {
+		cfg.FirstScan = &FirstScanConfig{Provider: prov, Volumes: vols, Enabled: true}
 	}
 	return cfg, nil
 }

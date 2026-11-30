@@ -72,8 +72,14 @@ func (a *App) renderLauncher(c *ui.Context) {
 			})
 		}
 
-		// Connection / query error banner with retry button
-		if snap.Disconnected || snap.Error != "" {
+		// First-scan progress replaces the error banner while the daemon is
+		// building its initial index; only an unreachable daemon offers retry.
+		if snap.Indexing {
+			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(ui.Hex("#1e293b")).Children(func() {
+				msg := fmt.Sprintf("正在建立索引 · 已索引 %d 项", snap.IndexedNodes)
+				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(ui.Hex("#93c5fd")).SingleLine()
+			})
+		} else if snap.Disconnected || snap.Error != "" {
 			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(ui.Hex("#3a1c20")).Children(func() {
 				msg := snap.Error
 				if msg == "" {
@@ -90,7 +96,9 @@ func (a *App) renderLauncher(c *ui.Context) {
 		ui.Row(c).Fill().Grow(1).Gap(10).Children(func() {
 			if count == 0 {
 				emptyText := "输入关键词以实时搜索本地索引"
-				if snap.Loading {
+				if snap.Indexing {
+					emptyText = fmt.Sprintf("正在建立索引（已索引 %d 项），扫描中也会实时命中", snap.IndexedNodes)
+				} else if snap.Loading {
 					emptyText = "正在查询..."
 				} else if snap.QueryText != "" && snap.Error == "" && !snap.Disconnected {
 					emptyText = "未找到匹配文件"

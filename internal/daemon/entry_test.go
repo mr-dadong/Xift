@@ -21,6 +21,51 @@ func (f fakeVolProvider) EnumerateVolumes(context.Context) ([]provider.VolumeInf
 	return f.vols, nil
 }
 
+// TestDaemonFirstScanFlag verifies --first-scan defaults to on, wires the
+// enumerated volumes into Config.FirstScan, and can be explicitly disabled.
+func TestDaemonFirstScanFlag(t *testing.T) {
+	oldRun, oldProvider := runDaemon, newProvider
+	t.Cleanup(func() { runDaemon, newProvider = oldRun, oldProvider })
+
+	var got []Config
+	runDaemon = func(_ context.Context, cfg Config) error {
+		got = append(got, cfg)
+		return nil
+	}
+	vols := []provider.VolumeInfo{{VolID: 1, RootPath: t.TempDir()}}
+	newProvider = func(*filter.Pruner) (provider.FSProvider, error) {
+		return fakeVolProvider{vols: vols}, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := RunMain(context.Background(), []string{
+		"--data-dir", t.TempDir(), "--watch=false",
+	}, &stdout, &stderr); code != 0 {
+		t.Fatalf("default first scan exit code = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	if len(got) != 1 || got[0].FirstScan == nil || !got[0].FirstScan.Enabled {
+		t.Fatalf("cfg = %+v, want first scan enabled by default", got)
+	}
+	if got[0].FirstScan.Provider == nil || len(got[0].FirstScan.Volumes) != 1 {
+		t.Fatalf("first scan config = %+v, want provider and one volume", got[0].FirstScan)
+	}
+	if got[0].Watch != nil {
+		t.Fatalf("watch = %+v, want disabled", got[0].Watch)
+	}
+
+	got = nil
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunMain(context.Background(), []string{
+		"--data-dir", t.TempDir(), "--watch=false", "--first-scan=false",
+	}, &stdout, &stderr); code != 0 {
+		t.Fatalf("disabled first scan exit code = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	if len(got) != 1 || got[0].FirstScan != nil {
+		t.Fatalf("cfg = %+v, want first scan disabled", got)
+	}
+}
+
 // TestDaemonEntryVersionShortCircuit verifies `xift daemon --version` reports the
 // unified xift identity and returns before any provider or daemon startup work.
 func TestDaemonEntryVersionShortCircuit(t *testing.T) {
@@ -74,7 +119,7 @@ func TestDaemonEntryFlagParsing(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	if code := RunMain(context.Background(), []string{
-		"--data-dir", dataDir, "--endpoint", "pipe://test", "--watch=false",
+		"--data-dir", dataDir, "--endpoint", "pipe://test", "--watch=false", "--first-scan=false",
 	}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", code, stderr.String())
 	}
@@ -169,7 +214,7 @@ func TestDaemonConfigWithoutFeatures(t *testing.T) {
 		called = true
 		return nil, errors.New("must not be called")
 	}
-	cfg, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", false, false)
+	cfg, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", false, false, false)
 	if err != nil {
 		t.Fatalf("daemonConfig: %v", err)
 	}
@@ -192,7 +237,7 @@ func TestDaemonConfigL2Unsupported(t *testing.T) {
 	newProvider = func(*filter.Pruner) (provider.FSProvider, error) {
 		return nil, provider.ErrUnsupportedOS
 	}
-	if _, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", true, false); !errors.Is(err, provider.ErrUnsupportedOS) {
+	if _, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", true, false, false); !errors.Is(err, provider.ErrUnsupportedOS) {
 		t.Fatalf("daemonConfig err = %v, want ErrUnsupportedOS", err)
 	}
 }
@@ -208,7 +253,7 @@ func TestDaemonWatchFlag(t *testing.T) {
 		calls.Add(1)
 		return fakeVolProvider{vols: []provider.VolumeInfo{{VolID: 1, RootPath: t.TempDir()}}}, nil
 	}
-	cfg, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", false, true)
+	cfg, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", false, true, false)
 	if err != nil {
 		t.Fatalf("watch-only daemonConfig: %v", err)
 	}
@@ -219,7 +264,7 @@ func TestDaemonWatchFlag(t *testing.T) {
 		t.Fatal("watch-only config must not enable L2")
 	}
 
-	cfg, err = daemonConfig(context.Background(), t.TempDir(), "endpoint", true, true)
+	cfg, err = daemonConfig(context.Background(), t.TempDir(), "endpoint", true, true, false)
 	if err != nil {
 		t.Fatalf("l2+watch daemonConfig: %v", err)
 	}
@@ -233,7 +278,7 @@ func TestDaemonWatchFlag(t *testing.T) {
 	newProvider = func(*filter.Pruner) (provider.FSProvider, error) {
 		return nil, provider.ErrUnsupportedOS
 	}
-	cfg, err = daemonConfig(context.Background(), t.TempDir(), "endpoint", false, true)
+	cfg, err = daemonConfig(context.Background(), t.TempDir(), "endpoint", false, true, false)
 	if err != nil {
 		t.Fatalf("unsupported watch-only daemonConfig: %v", err)
 	}
@@ -251,14 +296,14 @@ func TestDaemonWatchUnsupportedPlatform(t *testing.T) {
 	newProvider = func(*filter.Pruner) (provider.FSProvider, error) {
 		return nil, provider.ErrUnsupportedOS
 	}
-	cfg, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", false, true)
+	cfg, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", false, true, false)
 	if err != nil {
 		t.Fatalf("watch-only on unsupported platform: %v", err)
 	}
 	if cfg.Watch == nil || cfg.Watch.Enabled {
 		t.Fatalf("watch config = %+v, want explicitly disabled", cfg.Watch)
 	}
-	if _, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", true, true); !errors.Is(err, provider.ErrUnsupportedOS) {
+	if _, err := daemonConfig(context.Background(), t.TempDir(), "endpoint", true, true, false); !errors.Is(err, provider.ErrUnsupportedOS) {
 		t.Fatalf("l2 on unsupported platform err = %v, want ErrUnsupportedOS", err)
 	}
 }
