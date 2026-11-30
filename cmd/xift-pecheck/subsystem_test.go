@@ -107,3 +107,76 @@ func TestCheckSubsystemRejectsUnknownWant(t *testing.T) {
 func writeFile(path string, content []byte) error {
 	return os.WriteFile(path, content, 0o644)
 }
+
+// buildPEWithResource returns a minimal PE with a resource directory whose
+// first level contains resourceType.
+func buildPEWithResource(resourceType uint16) []byte {
+	const (
+		peOffset  = 0x80
+		optSize   = 240
+		rsrcRVA   = 0x3000
+		sectionAt = peOffset + 24 + optSize
+	)
+	image := make([]byte, sectionAt+40+0x400)
+	binary.LittleEndian.PutUint16(image[0:2], 0x5A4D)
+	binary.LittleEndian.PutUint32(image[0x3C:0x40], peOffset)
+	binary.LittleEndian.PutUint32(image[peOffset:peOffset+4], 0x00004550)
+	binary.LittleEndian.PutUint16(image[peOffset+4:peOffset+6], 0x8664) // machine
+	binary.LittleEndian.PutUint16(image[peOffset+6:peOffset+8], 1)      // sections
+	binary.LittleEndian.PutUint16(image[peOffset+20:peOffset+22], optSize)
+
+	opt := peOffset + 24
+	binary.LittleEndian.PutUint16(image[opt:opt+2], 0x20B) // PE32+
+	// Data directory index 2 = the resource table; 8 bytes per entry.
+	binary.LittleEndian.PutUint32(image[opt+112+16:opt+112+20], rsrcRVA)
+	binary.LittleEndian.PutUint32(image[opt+112+20:opt+112+24], 0x100)
+
+	// One section mapping rsrcRVA to the file offset sectionAt+40.
+	binary.LittleEndian.PutUint32(image[sectionAt+8:sectionAt+12], 0x100)    // VirtualSize
+	binary.LittleEndian.PutUint32(image[sectionAt+12:sectionAt+16], rsrcRVA) // VirtualAddress
+	binary.LittleEndian.PutUint32(image[sectionAt+16:sectionAt+20], 0x200)   // SizeOfRawData
+	binary.LittleEndian.PutUint32(image[sectionAt+20:sectionAt+24], sectionAt+40)
+
+	// Resource directory root: one numeric type entry.
+	rsrc := sectionAt + 40
+	binary.LittleEndian.PutUint16(image[rsrc+12:rsrc+14], 0) // named entries
+	binary.LittleEndian.PutUint16(image[rsrc+14:rsrc+16], 1) // id entries
+	binary.LittleEndian.PutUint32(image[rsrc+16:rsrc+20], uint32(resourceType))
+	return image
+}
+
+func TestCheckIcon(t *testing.T) {
+	cases := []struct {
+		name string
+		pe   []byte
+		want bool
+	}{
+		{"group icon present", buildPEWithResource(rtGroupIcon), true},
+		{"only version info", buildPEWithResource(16), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := t.TempDir() + "/artifact.exe"
+			if err := writeFile(path, tc.pe); err != nil {
+				t.Fatalf("write fixture: %v", err)
+			}
+			got, err := checkIcon(path)
+			if err != nil {
+				t.Fatalf("checkIcon: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("checkIcon = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckIconSkipsNonPE(t *testing.T) {
+	path := t.TempDir() + "/artifact.elf"
+	if err := writeFile(path, append([]byte{0x7F, 'E', 'L', 'F'}, make([]byte, 0x100)...)); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	if _, err := checkIcon(path); err == nil {
+		t.Fatal("checkIcon accepted a non-PE file")
+	}
+}

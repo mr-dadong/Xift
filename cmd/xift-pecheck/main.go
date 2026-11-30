@@ -18,6 +18,7 @@ import (
 func main() {
 	file := flag.String("file", "", "path to the artifact to inspect")
 	want := flag.String("want", "gui", "expected subsystem: gui or console")
+	wantIcon := flag.Bool("want-icon", false, "require an RT_GROUP_ICON resource (app icon)")
 	flag.Parse()
 
 	if *file == "" {
@@ -36,4 +37,17 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("xift-pecheck: %s subsystem=%d (%s) ok\n", *file, subsystem, subsystemName(subsystem))
+
+	if *wantIcon {
+		ok, err := checkIcon(*file)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "xift-pecheck: icon: %v\n", err)
+			os.Exit(1)
+		}
+		if !ok {
+			fmt.Fprintf(os.Stderr, "xift-pecheck: %s has no RT_GROUP_ICON resource\n", *file)
+			os.Exit(1)
+		}
+		fmt.Printf("xift-pecheck: %s carries an application icon\n", *file)
+	}
 }

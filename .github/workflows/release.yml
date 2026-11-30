@@ -95,6 +95,11 @@ jobs:
             # GUI subsystem: a console-subsystem image opens a terminal window on
             # every double-click. The CLI role reattaches to the parent console.
             gui=" -H=windowsgui"
+            # Icon, version tab and manifest come from a generated .syso the Go
+            # linker picks up from the main package.
+            CGO_ENABLED=0 go run ./cmd/xift-winres \
+              -arch "${{ matrix.goarch }}" -version "${VERSION}" \
+              -out "cmd/xift/rsrc_windows_${{ matrix.goarch }}.syso"
           fi
           ldflags="-s -w \
             -X github.com/mr-dadong/Xift/internal/version.Version=${VERSION} \
@@ -105,11 +110,13 @@ jobs:
           # Go sets 0755 on Linux builds; chmod makes it explicit for all legs
           # (zip stores unix modes in external attrs, so darwin extraction stays executable).
           chmod 0755 "dist/xift${ext}"
-      - name: Assert the Windows artifact is GUI-subsystem
+      - name: Assert the Windows artifact is GUI-subsystem with an icon
         # Gate the release on the artifact shape: drift back to a console-subsystem
         # image must fail here rather than ship and reopen the double-click bug.
         if: matrix.goos == 'windows'
-        run: CGO_ENABLED=0 go run ./cmd/xift-pecheck -file "dist/xift.exe" -want gui
+        run: |
+          CGO_ENABLED=0 go run ./cmd/xift-pecheck -file "dist/xift.exe" -want gui
+          CGO_ENABLED=0 go run ./cmd/xift-pecheck -file "dist/xift.exe" -want-icon
       - name: Package portable archive
         run: |
           os="${{ matrix.goos }}"; arch="${{ matrix.goarch }}"; v="${VERSION}"
