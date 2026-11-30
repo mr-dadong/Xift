@@ -27,7 +27,7 @@ type firstScanProvider struct {
 	gates   map[uint16]chan struct{}
 	errs    map[uint16]error
 	scans   map[uint16]int
-	events  chan provider.FileEvent
+	events  map[uint16]chan provider.FileEvent
 }
 
 func newFirstScanProvider() *firstScanProvider {
@@ -37,8 +37,23 @@ func newFirstScanProvider() *firstScanProvider {
 		gates:   make(map[uint16]chan struct{}),
 		errs:    make(map[uint16]error),
 		scans:   make(map[uint16]int),
-		events:  make(chan provider.FileEvent, 32),
+		events:  make(map[uint16]chan provider.FileEvent),
 	}
+}
+
+func (p *firstScanProvider) eventChan(volID uint16) chan provider.FileEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ch := p.events[volID]
+	if ch == nil {
+		ch = make(chan provider.FileEvent, 32)
+		p.events[volID] = ch
+	}
+	return ch
+}
+
+func (p *firstScanProvider) send(ev provider.FileEvent) {
+	p.eventChan(ev.VolID) <- ev
 }
 
 func (p *firstScanProvider) setRecords(volID uint16, recs []provider.ScanRecord) {
@@ -84,12 +99,10 @@ func (p *firstScanProvider) FullScan(ctx context.Context, vol provider.VolumeInf
 }
 
 func (p *firstScanProvider) Watch(ctx context.Context, vol provider.VolumeInfo, _ uint64, out chan<- provider.FileEvent) error {
+	events := p.eventChan(vol.VolID)
 	for {
 		select {
-		case ev := <-p.events:
-			if ev.VolID != 0 && ev.VolID != vol.VolID {
-				continue
-			}
+		case ev := <-events:
 			ev.VolID = vol.VolID
 			select {
 			case out <- ev:
@@ -363,6 +376,176 @@ func TestFirstScanAllVolumesFailStaysRetryable(t *testing.T) {
 	}
 }
 
+// TestFirstScanOutOfOrderEventDoesNotBrickRestart verifies a watch event whose
+// parent is not indexed yet (common while the first scan is still running) is
+// dropped without poisoning the WAL, so the daemon can be reopened.
+func TestFirstScanOutOfOrderEventDoesNotBrickRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	vol1 := provider.VolumeInfo{VolID: 1, RootPath: `C:\vol1`}
+	vol2 := provider.VolumeInfo{VolID: 2, RootPath: `C:\vol2`}
+	prov := newFirstScanProvider()
+	prov.setRecords(1, alphaRecords(1, "alpha1", 1))
+	prov.setRecords(2, alphaRecords(2, "alpha2", 1))
+	gate := make(chan struct{})
+	prov.gates[2] = gate
+
+	ep := uniqueDaemonEndpoint(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		done <- Run(ctx, Config{
+			DataDir:  dataDir,
+			Endpoint: ep,
+			FirstScan: &FirstScanConfig{
+				Enabled:  true,
+				Provider: prov,
+				Volumes:  []provider.VolumeInfo{vol1, vol2},
+			},
+			Watch: &WatchConfig{
+				Provider:   prov,
+				Volumes:    []provider.VolumeInfo{vol1, vol2},
+				Enabled:    true,
+				Window:     5 * time.Millisecond,
+				RetryDelay: 5 * time.Millisecond,
+			},
+			OnReady: func(string) { close(ready) },
+		})
+		close(stopped)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-stopped:
+		case <-time.After(10 * time.Second):
+			t.Error("daemon did not stop during cleanup")
+		}
+	})
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon not ready")
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer dialCancel()
+	cli, err := ipc.Dial(dialCtx, ep)
+	if err != nil {
+		t.Fatalf("ipc.Dial: %v", err)
+	}
+	defer cli.Close()
+
+	readIndex := func() (ipc.IndexStatus, bool) {
+		payload, aerr := cli.Admin(dialCtx, "index.status", nil)
+		if aerr != nil {
+			return ipc.IndexStatus{}, false
+		}
+		var st ipc.IndexStatus
+		if json.Unmarshal(payload, &st) != nil {
+			return ipc.IndexStatus{}, false
+		}
+		return st, true
+	}
+	waitIndex := func(pred func(ipc.IndexStatus) bool) ipc.IndexStatus {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if st, ok := readIndex(); ok && pred(st) {
+				return st
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		st, _ := readIndex()
+		t.Fatalf("index condition not met: %+v", st)
+		return ipc.IndexStatus{}
+	}
+
+	// Wait until vol1's segment is committed (its file is queryable), so its
+	// root key is a live directory when the valid event arrives.
+	commitDeadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(commitDeadline) {
+		meta, qerr := cli.QueryStart(dialCtx, "alpha1_00", uint8(query.SortByName), false, '/')
+		if qerr == nil && meta.Total == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	meta, err := cli.QueryStart(dialCtx, "alpha1_00", uint8(query.SortByName), false, '/')
+	if err != nil || meta.Total != 1 {
+		t.Fatalf("vol1 segment not committed before event: total=%d err=%v", meta.Total, err)
+	}
+
+	// vol2's parent is missing (its scan is gated); vol1's root now exists.
+	// Both batches are deferred while vol2's dense build is active.
+	prov.send(provider.FileEvent{VolID: 2, Type: provider.EventCreate, NodeKey: 99, ParentKey: 999, NewName: "orphan2.txt", Cursor: 1})
+	prov.send(provider.FileEvent{VolID: 1, Type: provider.EventCreate, NodeKey: 50, ParentKey: 10, NewName: "live1.txt", Cursor: 2})
+
+	close(gate)
+	waitIndex(func(st ipc.IndexStatus) bool { return st.Done })
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		meta, err = cli.QueryStart(dialCtx, "live1", uint8(query.SortByName), false, '/')
+		if err == nil && meta.Total == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("QueryStart after watch event: %v", err)
+	}
+	if meta.Total != 1 {
+		t.Fatalf("valid watch event not applied after commit: total=%d", meta.Total)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("daemon shutdown: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon did not shut down")
+	}
+
+	// The WAL must replay cleanly on the next start despite the out-of-order event.
+	ep2 := uniqueDaemonEndpoint(t)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	ready2 := make(chan struct{})
+	done2 := make(chan error, 1)
+	stopped2 := make(chan struct{})
+	go func() {
+		done2 <- Run(ctx2, Config{DataDir: dataDir, Endpoint: ep2, OnReady: func(string) { close(ready2) }})
+		close(stopped2)
+	}()
+	t.Cleanup(func() {
+		cancel2()
+		select {
+		case <-stopped2:
+		case <-time.After(10 * time.Second):
+			t.Error("reopened daemon did not stop during cleanup")
+		}
+	})
+	select {
+	case <-ready2:
+	case err := <-done2:
+		t.Fatalf("reopen after out-of-order watch event: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reopened daemon not ready")
+	}
+	cancel2()
+	select {
+	case err := <-done2:
+		if err != nil {
+			t.Fatalf("reopened daemon shutdown: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reopened daemon did not shut down")
+	}
+}
+
 // TestFirstScanConvergesWithLiveWatch verifies watch events delivered while the
 // first scan is running do not produce duplicate rows and the final state
 // matches the last event/scan value.
@@ -401,7 +584,7 @@ func TestFirstScanConvergesWithLiveWatch(t *testing.T) {
 
 	// The live event for b.txt arrives while the scan is gated; the scan then
 	// emits the same key with the current on-disk size.
-	prov.events <- provider.FileEvent{VolID: 1, Type: provider.EventCreate, NodeKey: 12, ParentKey: 10, NewName: "b.txt", Size: 200, Cursor: 5}
+	prov.send(provider.FileEvent{VolID: 1, Type: provider.EventCreate, NodeKey: 12, ParentKey: 10, NewName: "b.txt", Size: 200, Cursor: 5})
 	prov.setRecords(1, append(append([]provider.ScanRecord(nil), base...), provider.ScanRecord{
 		VolID: 1, NodeKey: 12, ParentKey: 10, Name: "b.txt", Size: 200,
 	}))
@@ -446,7 +629,7 @@ func TestFirstScanConvergesWithLiveWatch(t *testing.T) {
 	}
 
 	// A later event must still converge on the single row.
-	prov.events <- provider.FileEvent{VolID: 1, Type: provider.EventModifyMeta, NodeKey: 12, ParentKey: 10, NewName: "b.txt", Size: 300, Cursor: 6}
+	prov.send(provider.FileEvent{VolID: 1, Type: provider.EventModifyMeta, NodeKey: 12, ParentKey: 10, NewName: "b.txt", Size: 300, Cursor: 6})
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, size := countLive("b.txt"); size == 300 {

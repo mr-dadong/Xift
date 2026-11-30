@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/mr-dadong/Xift/internal/ipc"
 )
 
@@ -168,6 +169,117 @@ func TestSearchIndexPollRecoversAfterDaemonRestart(t *testing.T) {
 		snap := ctrl.Snapshot()
 		return snap.Indexing && snap.IndexedNodes == 40
 	})
+}
+
+// newIndexingApp builds a Launcher app over a client whose empty queries are
+// backed by adminFn, so the rendered banner can be asserted.
+func newIndexingApp(t *testing.T, adminFn func(context.Context, string, []byte) ([]byte, error), rows []ipc.ViewportRow) *App {
+	t.Helper()
+	base := &fakeSearchClient{
+		queryStartFn: func(context.Context, string, uint8, bool, byte) (*ipc.QueryResultMeta, error) {
+			return &ipc.QueryResultMeta{SessionID: 1, Total: uint64(len(rows)), Retained: uint32(len(rows))}, nil
+		},
+		fetchFn: func(_ context.Context, sessionID uint64, offset uint32, _ uint16) (*ipc.ViewportRows, error) {
+			return &ipc.ViewportRows{SessionID: sessionID, Offset: offset, Rows: rows}, nil
+		},
+	}
+	client := &fakeIndexClient{fakeSearchClient: base, adminFn: adminFn}
+	app := NewApp(AppConfig{
+		Host:  &fakeWindowHost{},
+		Clock: newFakeClock(),
+		Dial:  func(context.Context) (SearchClient, error) { return client, nil },
+	})
+	t.Cleanup(func() { app.Quit() })
+	return app
+}
+
+// TestLauncherRendersIndexProgressInsteadOfRetry verifies the progress banner
+// replaces the dial-error banner while the first scan runs.
+func TestLauncherRendersIndexProgressInsteadOfRetry(t *testing.T) {
+	app := newIndexingApp(t, func(context.Context, string, []byte) ([]byte, error) {
+		return json.Marshal(ipc.IndexStatus{Scanning: true, IndexedNodes: 1234, CurrentVolume: `C:\`})
+	}, nil)
+	app.ShowLauncher()
+	app.SetQueryInput("report")
+	waitForCondition(t, 2*time.Second, func() bool { return app.SearchSnapshot().Indexing })
+
+	tester := ui.NewTester(app.renderView, 760, 480)
+	tester.Frame()
+	if !tester.HasText("正在建立索引 · 已索引 1234 项") {
+		t.Fatalf("launcher texts = %v, want the indexing progress banner", tester.Texts())
+	}
+	if tester.HasText("重试连接") {
+		t.Fatalf("launcher texts = %v, must not show retry while indexing", tester.Texts())
+	}
+}
+
+// TestLauncherRendersIndexCompletionAndResults verifies the progress banner
+// disappears and the replayed query's rows render once the scan finishes.
+func TestLauncherRendersIndexCompletionAndResults(t *testing.T) {
+	var adminCalls, queryCalls atomic.Int32
+	rows := []ipc.ViewportRow{{NodeID: 1, Name: "hit.txt", Path: `C:\hit.txt`}}
+	base := &fakeSearchClient{
+		queryStartFn: func(context.Context, string, uint8, bool, byte) (*ipc.QueryResultMeta, error) {
+			if queryCalls.Add(1) == 1 {
+				return &ipc.QueryResultMeta{SessionID: 1}, nil // still empty while indexing
+			}
+			return &ipc.QueryResultMeta{SessionID: 2, Total: 1, Retained: 1}, nil
+		},
+		fetchFn: func(_ context.Context, sessionID uint64, offset uint32, _ uint16) (*ipc.ViewportRows, error) {
+			return &ipc.ViewportRows{SessionID: sessionID, Offset: offset, Rows: rows}, nil
+		},
+	}
+	client := &fakeIndexClient{fakeSearchClient: base}
+	client.adminFn = func(context.Context, string, []byte) ([]byte, error) {
+		scanning := adminCalls.Add(1) < 3
+		return json.Marshal(ipc.IndexStatus{Scanning: scanning, Done: !scanning, IndexedNodes: 20})
+	}
+	app := NewApp(AppConfig{
+		Host:  &fakeWindowHost{},
+		Clock: newFakeClock(),
+		Dial:  func(context.Context) (SearchClient, error) { return client, nil },
+	})
+	t.Cleanup(func() { app.Quit() })
+	app.ShowLauncher()
+	app.SetQueryInput("hit")
+	waitForCondition(t, 3*time.Second, func() bool {
+		snap := app.SearchSnapshot()
+		return !snap.Indexing && snap.IndexDone && snap.Retained == 1
+	})
+
+	tester := ui.NewTester(app.renderView, 760, 480)
+	tester.Frame()
+	if tester.HasText("正在建立索引") {
+		t.Fatalf("launcher texts = %v, progress banner must clear after the scan", tester.Texts())
+	}
+	if !tester.HasText("hit.txt") {
+		t.Fatalf("launcher texts = %v, want the replayed query's result", tester.Texts())
+	}
+}
+
+// TestLauncherRendersRetryWhenDaemonUnavailable verifies an unreachable daemon
+// still shows the retry action and never claims index progress.
+func TestLauncherRendersRetryWhenDaemonUnavailable(t *testing.T) {
+	app := NewApp(AppConfig{
+		Host:  &fakeWindowHost{},
+		Clock: newFakeClock(),
+		Dial: func(context.Context) (SearchClient, error) {
+			return nil, errors.New("dial: The system cannot find the file specified.")
+		},
+	})
+	t.Cleanup(func() { app.Quit() })
+	app.ShowLauncher()
+	app.SetQueryInput("report")
+	waitForCondition(t, 2*time.Second, func() bool { return app.SearchSnapshot().Disconnected })
+
+	tester := ui.NewTester(app.renderView, 760, 480)
+	tester.Frame()
+	if !tester.HasText("重试连接") {
+		t.Fatalf("launcher texts = %v, want the retry button", tester.Texts())
+	}
+	if tester.HasText("正在建立索引") {
+		t.Fatalf("launcher texts = %v, must not show progress for an unreachable daemon", tester.Texts())
+	}
 }
 
 // TestSearchKeepsRetryWhenDaemonUnavailable verifies a permanently unavailable

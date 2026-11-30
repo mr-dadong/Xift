@@ -66,10 +66,15 @@ type Engine struct {
 	mu               sync.RWMutex
 	closed           bool
 	denseBuildActive bool
-	manifest         *Manifest
-	extPool          *ExtPool
-	wal              *WAL
-	segments         []*Segment // ordered oldest (base) -> newest (deltas)
+	// deferredBatches holds ApplyBatch calls received while a dense segment is
+	// being built. They are applied after the build commits (or aborts), so
+	// concurrent watch events never allocate NodeIDs inside the segment's range
+	// and never observe a parent that is still inside the builder.
+	deferredBatches [][]Mutation
+	manifest        *Manifest
+	extPool         *ExtPool
+	wal             *WAL
+	segments        []*Segment // ordered oldest (base) -> newest (deltas)
 	// snapshots holds mounted read-only snapshot packages. They participate in
 	// queries through AcquireSnapshot but are never compacted or tombstoned.
 	snapshots  []*snapshotMount
@@ -418,6 +423,10 @@ func (e *Engine) BeginDenseSegment() (*SegmentBuilder, error) {
 	b.onAbort = func() {
 		e.mu.Lock()
 		e.denseBuildActive = false
+		if len(e.deferredBatches) > 0 {
+			// Best effort: a failure keeps the batches queued for the next ApplyBatch.
+			_ = e.applyDeferredLocked()
+		}
 		e.mu.Unlock()
 	}
 	return b, nil
@@ -609,7 +618,49 @@ func (e *Engine) CommitSegment(meta SegmentMeta, cursor *VolumeCursor) error {
 	e.manifest = nextManifest
 	e.segments = append(e.segments, seg)
 	e.writeGen++
-	return e.wal.Reset(nextManifest.WALGeneration)
+	if err := e.wal.Reset(nextManifest.WALGeneration); err != nil {
+		return err
+	}
+	// Watch mutations received during the build are now placeable against the
+	// committed segment and must be persisted before the commit returns.
+	return e.applyDeferredLocked()
+}
+
+// applyDeferredLocked applies batches queued while a dense build was active.
+// Batches that fail midway stay queued from the failing batch onward and are
+// retried by the next ApplyBatch; already-applied mutations are idempotent.
+func (e *Engine) applyDeferredLocked() error {
+	if len(e.deferredBatches) == 0 {
+		return nil
+	}
+	batches := e.deferredBatches
+	e.deferredBatches = nil
+	for i, muts := range batches {
+		accepted, err := e.filterPlaceableCreatesLocked(muts)
+		if err != nil {
+			e.deferredBatches = batches[i:]
+			return err
+		}
+		if len(accepted) == 0 {
+			continue
+		}
+		if err := e.wal.AppendBatch(accepted); err != nil {
+			e.deferredBatches = batches[i:]
+			return err
+		}
+		e.ensureMemWritableLocked()
+		for j := range accepted {
+			if err := e.applyMutationLocked(accepted[j]); err != nil {
+				e.deferredBatches = batches[i:]
+				return err
+			}
+		}
+		e.writeGen++
+	}
+	if e.opts.AutoFlush && e.mem.EntryCount() >= e.opts.MemTableFlushThreshold {
+		return e.flushLocked()
+	}
+	return nil
 }
 
 func (e *Engine) ensureMemWritableLocked() {
@@ -641,12 +692,31 @@ func (e *Engine) ApplyBatch(muts []Mutation) error {
 		return ErrClosed
 	}
 
-	if err := e.wal.AppendBatch(muts); err != nil {
+	if e.denseBuildActive {
+		batch := make([]Mutation, len(muts))
+		copy(batch, muts)
+		e.deferredBatches = append(e.deferredBatches, batch)
+		return nil
+	}
+	if len(e.deferredBatches) > 0 {
+		if err := e.applyDeferredLocked(); err != nil {
+			return err
+		}
+	}
+
+	accepted, err := e.filterPlaceableCreatesLocked(muts)
+	if err != nil {
+		return err
+	}
+	if len(accepted) == 0 {
+		return nil
+	}
+	if err := e.wal.AppendBatch(accepted); err != nil {
 		return err
 	}
 	e.ensureMemWritableLocked()
-	for i := range muts {
-		if err := e.applyMutationLocked(muts[i]); err != nil {
+	for i := range accepted {
+		if err := e.applyMutationLocked(accepted[i]); err != nil {
 			return err
 		}
 	}
@@ -656,6 +726,84 @@ func (e *Engine) ApplyBatch(muts []Mutation) error {
 		return e.flushLocked()
 	}
 	return nil
+}
+
+// batchNodeState tracks how a NodeKey will look after the accepted prefix of a
+// batch, so parent validation matches what applyMutationLocked will observe.
+type batchNodeState uint8
+
+const (
+	batchNodeAbsent batchNodeState = iota + 1 // deleted or created as a non-directory
+	batchNodeDir
+)
+
+// filterPlaceableCreatesLocked drops create mutations whose parent will not be
+// a live directory when their turn comes. Such creates only arise from
+// out-of-order watch events (a child reported before its parent is indexed);
+// writing them to the WAL would make every later Open fail during replay with
+// ErrParentNotFound. They are skipped and the scan/cursor catch-up supplies the
+// state instead.
+func (e *Engine) filterPlaceableCreatesLocked(muts []Mutation) ([]Mutation, error) {
+	states := make(map[uint16]map[uint64]batchNodeState)
+	stateFor := func(volID uint16, key uint64) (batchNodeState, bool) {
+		vol := states[volID]
+		if vol == nil {
+			return 0, false
+		}
+		st, ok := vol[key]
+		return st, ok
+	}
+	setState := func(volID uint16, key uint64, st batchNodeState) {
+		vol := states[volID]
+		if vol == nil {
+			vol = make(map[uint64]batchNodeState)
+			states[volID] = vol
+		}
+		vol[key] = st
+	}
+
+	accepted := make([]Mutation, 0, len(muts))
+	for _, m := range muts {
+		if m.Op == OpCreate && m.ParentKey != 0 && m.ParentKey != m.NodeKey {
+			placeable := false
+			if st, known := stateFor(m.VolID, m.ParentKey); known {
+				placeable = st == batchNodeDir
+			} else {
+				ok, err := e.liveKeyIsDirLocked(m.VolID, m.ParentKey)
+				if err != nil {
+					return nil, err
+				}
+				placeable = ok
+			}
+			if !placeable {
+				continue
+			}
+		}
+		accepted = append(accepted, m)
+
+		switch m.Op {
+		case OpCreate:
+			st := batchNodeAbsent
+			if m.Flags&FlagDir != 0 {
+				st = batchNodeDir
+			}
+			setState(m.VolID, m.NodeKey, st)
+		case OpDelete:
+			setState(m.VolID, m.NodeKey, batchNodeAbsent)
+		}
+	}
+	return accepted, nil
+}
+
+func (e *Engine) liveKeyIsDirLocked(volID uint16, nodeKey uint64) (bool, error) {
+	_, node, _, _, ok, err := e.findLiveFullByKeyLocked(volID, nodeKey)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	return node.Flags&FlagDir != 0, nil
 }
 
 func (e *Engine) applyMutationLocked(m Mutation) error {
