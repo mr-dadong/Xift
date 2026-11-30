@@ -2,5 +2,5 @@
 
 package platform
 
-// HideConsoleIfShell is a no-op on platforms without the Windows console rule.
-func HideConsoleIfShell() {}
+// parentProcessName is empty on platforms without the Windows console rule.
+func parentProcessName() string { return "" }

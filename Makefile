@@ -22,12 +22,19 @@ LDFLAGS := -s -w \
 # Host binary suffix (release matrix appends .exe per GOOS instead).
 ifeq ($(OS),Windows_NT)
 EXE := .exe
+# The single xift binary also carries the desktop UI role, so Windows artifacts
+# must be GUI-subsystem: a console-subsystem image makes every double-click open
+# a terminal window (conhost, or Windows Terminal with ConPTY as default).
+# The CLI role reattaches to the parent console at runtime, which keeps terminal
+# output, pipes and redirection working without a console-subsystem image.
+GUI_LDFLAGS := -H=windowsgui
 else
 EXE :=
+GUI_LDFLAGS :=
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help build dist release test race bench bench1m fmt fmt-check vet lint smoke clean
+.PHONY: help build dist release test race bench bench1m fmt fmt-check vet lint smoke check-subsystem clean
 
 help: ## Print this target list
 	@grep -E '^[a-zA-Z0-9_-]+:.*##' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*##"}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -35,22 +42,26 @@ help: ## Print this target list
 build: ## Compile all packages, then link the host binary into dist/ (zero CGO)
 	CGO_ENABLED=0 go build ./...
 	@mkdir -p $(DIST)
-	CGO_ENABLED=0 go build -o $(DIST)/$(BIN)$(EXE) ./cmd/$(BIN)
+	CGO_ENABLED=0 go build -ldflags "$(GUI_LDFLAGS)" -o $(DIST)/$(BIN)$(EXE) ./cmd/$(BIN)
 
 dist: ## Build the release-style binary for the host platform into dist/
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/$(BIN)$(EXE) ./cmd/$(BIN)
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) $(GUI_LDFLAGS)" -o $(DIST)/$(BIN)$(EXE) ./cmd/$(BIN)
 
 release: ## Cross-compile the six release-platform binaries into dist/
 	mkdir -p $(DIST)
 	for goos in windows linux darwin; do \
 		for goarch in amd64 arm64; do \
 			ext=""; \
-			if [ "$$goos" = "windows" ]; then ext=".exe"; fi; \
+			gui=""; \
+			if [ "$$goos" = "windows" ]; then ext=".exe"; gui="-H=windowsgui"; fi; \
 			echo "GOOS=$$goos GOARCH=$$goarch -> $(DIST)/$(BIN)_$${goos}_$${goarch}$$ext"; \
 			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch \
-				go build -trimpath -ldflags "$(LDFLAGS)" -o "$(DIST)/$(BIN)_$${goos}_$${goarch}$$ext" ./cmd/$(BIN) || exit 1; \
+				go build -trimpath -ldflags "$(LDFLAGS) $$gui" -o "$(DIST)/$(BIN)_$${goos}_$${goarch}$$ext" ./cmd/$(BIN) || exit 1; \
 		done; \
 	done
+
+check-subsystem: ## Fail if the Windows artifact is not a GUI-subsystem PE (drift gate)
+	CGO_ENABLED=0 go run ./cmd/xift-pecheck -file $(DIST)/$(BIN)$(EXE) -want gui
 
 # Package selector for test/race; defaults to the whole module (CI parity).
 # Scope a run with e.g. `make test PKGS=./internal/query/...`
