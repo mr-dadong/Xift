@@ -236,6 +236,11 @@ UI (`xift ui`, also the zero-argument default).
 > **Upgrading from v0.1.0:** the `xift-daemon` and `xift-ui` executables are gone.
 > Use `xift daemon` and `xift ui` instead (no compatibility aliases).
 
+Zero-argument launches are self-contained: the tray host adopts a running daemon or
+starts `xift daemon` itself, and a fresh data directory is indexed in the background
+on first run. `xift status --daemon` reports progress (`scanning`, `indexed_nodes`,
+`current_volume`), and searches keep answering while that first scan is running.
+
 Check the build you are running (works without an index or a running daemon):
 
 ```bash
@@ -266,17 +271,19 @@ No C toolchain needed. Ever.
 ## 🚀 Quick Start
 
 ```bash
-# 1. Build a read-only local index (pruning on by default)
-xift index ~
+# 1. Desktop UI: double-click the executable, or run it with no arguments.
+#    On first run the tray host starts the daemon and builds the index in the background.
+xift                    # tray host + global hotkeys + managed daemon
 
-# 2. Search
+# 2. Search (results keep growing while the first index is still scanning)
 xift report 2026 ext:pdf,docx !draft
 
-# 3. Inspect the index and the recommended storage tier
+# 3. Inspect the index, the recommended storage tier, and first-scan progress
 xift status
+xift status --daemon    # includes scanning/done, indexed_nodes, current_volume
 
-# 4. Desktop UI: double-click the executable, or run it with no arguments
-xift                    # tray host + global hotkeys
+# 4. CLI-only indexing remains available (do not run it while the daemon is up)
+xift index ~
 xift ""                 # escape hatch: run an explicit empty-query search
 ```
 
@@ -410,15 +417,23 @@ connection; `Status` and other stateless calls stay parallel.
 
 ### 🖥️ Desktop UI (`xift ui`)
 
-Start the daemon first, then launch the unprivileged native GPU UI — either by
-double-clicking the executable (no arguments) or with the explicit role:
+Double-click the executable (no arguments) or use the explicit role. The tray host
+now owns the local daemon lifecycle: it adopts an already-running `xift daemon` or
+starts one itself (default data directory, no console window on Windows). A fresh
+index is built in the background, and Launcher shows `building index · N items`
+instead of a connection error while that scan runs. Terminal launches keep their
+console; double-click launches hide the leftover one.
 
 ```bash
-# 1. Start the local read-only daemon
-xift daemon             # live watch on by default; --watch=false for a static index
+# 1. Double-click xift, or run it with no arguments:
+#    tray host + Launcher + managed daemon + first index in the background
+xift
 
-# 2. Launch the desktop search UI (Launcher + Explorer + Tray)
-xift                    # tray host, Launcher window (same as a double-click)
+# 2. Optional: run the daemon yourself (the tray host adopts it)
+xift daemon             # live watch on by default; --watch=false for a static index
+                        # --first-scan=false disables the automatic first index
+
+# 3. Desktop search UI roles
 xift ui                 # explicit role, starts in Launcher mode
 xift ui -mode explorer  # starts in multi-column Explorer mode
 xift ui -mode tray      # starts resident in the system tray

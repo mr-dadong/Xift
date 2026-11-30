@@ -368,6 +368,7 @@ func NewSelfExecWorkerSpawner(endpoint string) WorkerSpawner {
 			args = append(args, "-endpoint", endpoint)
 		}
 		cmd := execCommand(exe, args...)
+		configureChildProcess(cmd)
 		cmd.Stderr = os.Stderr
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
