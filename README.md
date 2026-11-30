@@ -504,6 +504,10 @@ xift --daemon ext:go --limit 50                      # query the running daemon 
 ```bash
 git clone https://github.com/mr-dadong/Xift.git && cd Xift
 
+# Build for the host: Windows artifacts are GUI-subsystem (see the note below)
+make dist
+make check-subsystem   # fails if dist/xift.exe drifted back to console subsystem
+
 # Unit tests: always CGO-free
 CGO_ENABLED=0 go test ./...
 
@@ -518,6 +522,21 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 1000000 -dirs 100000 -queries 30
 CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 50
 #   extra flags: -data-dir <dir> -keep -tier2=false -cache-bytes <n> -terms 'a|b' -json
 ```
+
+### Windows: the artifact is a GUI-subsystem binary
+
+The single `xift` binary also carries the desktop UI role, so Windows builds link
+with `-H=windowsgui`. A console-subsystem image would open a terminal window on
+every double-click — under `conhost`, and under Windows Terminal (ConPTY) as
+well. The CLI role compensates at runtime: it reattaches to the parent console
+(`AttachConsole(ATTACH_PARENT_PROCESS)`) unless the launch came from a desktop
+shell or the parent already handed it a pipe, which keeps terminal output,
+pipelines and redirection working.
+
+Platform note: PowerShell does not redirect a GUI-subsystem process's own writes
+to a file (`xift --version > out.txt` yields an empty file), while `cmd.exe` and
+POSIX shells do. This is PowerShell's own behaviour for GUI-subsystem children,
+not something Xift can change; use `| Out-File` or run such commands from `cmd`.
 
 <details>
 <summary><b>Repository layout</b></summary>

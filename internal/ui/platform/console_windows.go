@@ -8,29 +8,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var (
-	modKernel32          = windows.NewLazySystemDLL("kernel32.dll")
-	procGetConsoleWindow = modKernel32.NewProc("GetConsoleWindow")
-	modUser32            = windows.NewLazySystemDLL("user32.dll")
-	procShowWindow       = modUser32.NewProc("ShowWindow")
-)
-
-const swHide = 0
-
-// HideConsoleIfShell hides the current console window when the process was
-// launched by a desktop shell (double-click). Terminal launches are untouched,
-// and processes without a console are a no-op.
-func HideConsoleIfShell() {
-	if !ShouldHideConsole(parentProcessName()) {
-		return
-	}
-	hwnd, _, _ := procGetConsoleWindow.Call()
-	if hwnd == 0 {
-		return
-	}
-	_, _, _ = procShowWindow.Call(hwnd, swHide)
-}
-
 // parentProcessName resolves the executable name of the current process's
 // parent through a Toolhelp32 snapshot.
 func parentProcessName() string {

@@ -495,6 +495,10 @@ xift --daemon ext:go --limit 50                      # 通过 IPC 查询运行�
 ```bash
 git clone https://github.com/mr-dadong/Xift.git && cd Xift
 
+# 针对当前主机构建：Windows 产物为 GUI 子系统（见下方说明）
+make dist
+make check-subsystem   # 若 dist/xift.exe 退回控制台子系统则失败
+
 # 单元测试（始终零 CGO）
 CGO_ENABLED=0 go test ./...
 
@@ -509,6 +513,12 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 1000000 -dirs 100000 -queries 30
 CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 50
 #   其他参数：-data-dir <dir> -keep -tier2=false -cache-bytes <n> -terms 'a|b' -json
 ```
+
+### Windows：产物为 GUI 子系统二进制
+
+单一 `xift` 二进制同时承载桌面 UI 角色，因此 Windows 构建链一律链接 `-H=windowsgui`。控制台子系统产物会让每次双击都弹出终端窗口——无论默认终端是 `conhost` 还是 Windows Terminal（ConPTY）。CLI 角色在运行期补偿：除非启动方是桌面 shell 或父进程已注入管道，否则附加父控制台（`AttachConsole(ATTACH_PARENT_PROCESS)`），从而保留终端可见输出、管道与重定向。
+
+平台说明：PowerShell 不会把 GUI 子系统进程自身写入的内容重定向到文件（`xift --version > out.txt` 得到空文件），而 `cmd.exe` 与 POSIX shell 可以。这是 PowerShell 对 GUI 子系统子进程的既有行为，Xift 无法改变；此类命令请改用 `| Out-File` 或在 `cmd` 中执行。
 
 <details>
 <summary><b>目录结构</b></summary>

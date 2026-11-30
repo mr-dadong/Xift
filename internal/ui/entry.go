@@ -77,9 +77,6 @@ func RunMain(args []string, stdout, stderr io.Writer) int {
 // window worker subprocess and terminates it after 30s hidden so the OS reclaims
 // 100% of graphics driver memory.
 func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, stdout, stderr io.Writer) int {
-	// Double-click launches hide their leftover console; terminal launches keep it.
-	platform.HideConsoleIfShell()
-
 	if !requestSingleInstanceLock() {
 		fmt.Fprintln(stderr, "xift ui: another instance is already running")
 		return 0
