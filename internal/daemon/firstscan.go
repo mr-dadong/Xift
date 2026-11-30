@@ -56,6 +56,10 @@ func newFirstScan(cfg FirstScanConfig, store *storage.Engine, dataDir string) *f
 	} else if store != nil && store.LiveCount() > 0 {
 		f.done.Store(true)
 	}
+	if store != nil {
+		// Report the existing index size when no scan runs in this process.
+		f.indexedNodes.Store(store.LiveCount())
+	}
 	return f
 }
 

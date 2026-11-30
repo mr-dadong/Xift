@@ -293,6 +293,13 @@ func TestFirstScanSkipsWhenMarkerOrIndexExists(t *testing.T) {
 		if fs.shouldStart() {
 			t.Fatal("first scan must not start when the index already has nodes")
 		}
+		st := fs.IndexStatus()
+		if !st.Done || st.Scanning {
+			t.Fatalf("status = %+v, want an already-complete index", st)
+		}
+		if st.IndexedNodes != store.LiveCount() || st.IndexedNodes == 0 {
+			t.Fatalf("indexed_nodes = %d, want existing live count %d", st.IndexedNodes, store.LiveCount())
+		}
 	})
 
 	t.Run("disabled", func(t *testing.T) {

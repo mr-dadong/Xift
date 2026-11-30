@@ -1,9 +1,6 @@
 package platform
 
-import (
-	"path/filepath"
-	"strings"
-)
+import "strings"
 
 // terminalParents are process names that own an interactive terminal console.
 // Launches from these keep the console visible so logs stay readable and the
@@ -37,7 +34,12 @@ var shellParents = map[string]bool{
 // ShouldHideConsole reports whether a launcher parent process indicates a
 // double-click style launch that should hide the host's console window.
 func ShouldHideConsole(parentName string) bool {
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(parentName)))
+	base := strings.ToLower(strings.TrimSpace(parentName))
+	// Normalize both separators so Windows paths classify correctly on any host.
+	base = strings.ReplaceAll(base, `\`, "/")
+	if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
 	if base == "" {
 		return false
 	}
