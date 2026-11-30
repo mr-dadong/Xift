@@ -76,6 +76,9 @@ func RunMain(args []string, stdout, stderr io.Writer) int {
 // window worker subprocess and terminates it after 30s hidden so the OS reclaims
 // 100% of graphics driver memory.
 func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, stdout, stderr io.Writer) int {
+	// Double-click launches hide their leftover console; terminal launches keep it.
+	platform.HideConsoleIfShell()
+
 	if !requestSingleInstanceLock() {
 		fmt.Fprintln(stderr, "xift ui: another instance is already running")
 		return 0
@@ -91,17 +94,26 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 			log.Printf("xift ui: window worker error: %v", err)
 		},
 	})
+	daemonSupervisor := desktop.NewDaemonSupervisor(desktop.DaemonSupervisorConfig{
+		Probe: desktop.NewIPCDaemonProbe(endpoint),
+		Spawn: desktop.NewSelfExecDaemonSpawner(),
+		OnError: func(err error) {
+			log.Printf("xift ui: daemon supervisor: %v", err)
+		},
+	})
 
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
 		supervisor.ShowLauncher()
 	})
 
 	mygo.App.OnQuit(func() {
+		daemonSupervisor.Quit()
 		supervisor.Quit()
 		adapter.Close()
 	})
 
 	mygo.App.WhenReady(func() {
+		daemonSupervisor.Start(context.Background())
 		st := adapter.Start(platform.Callbacks{
 			OnShowLauncher: func() {
 				supervisor.ShowLauncher()
@@ -110,6 +122,7 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 				supervisor.ShowExplorer()
 			},
 			OnQuit: func() {
+				daemonSupervisor.Quit()
 				supervisor.Quit()
 				adapter.Close()
 				mygo.App.Quit()
