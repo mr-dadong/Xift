@@ -9,26 +9,26 @@ import (
 
 const maxPreviewRenderLines = 180
 
-func renderPreviewPane(c *ui.Context, res preview.Result) {
-	ui.Column(c).Width(320).FillHeight().Padding(10).Gap(8).Radius(6).Background(ui.Hex("#11141b")).Children(func() {
+func renderPreviewPane(c *ui.Context, res preview.Result, pal palette) {
+	ui.Column(c).Width(320).FillHeight().Padding(10).Gap(8).Radius(6).Background(pal.preview).Children(func() {
 		title := res.Title
 		if title == "" {
 			title = "预览"
 		}
-		ui.Text(c, title).FontSize(13).TextColor(ui.Hex("#f3f4f6")).SingleLine()
+		ui.Text(c, title).FontSize(13).TextColor(pal.text).SingleLine()
 		if res.Summary != "" {
-			ui.Text(c, res.Summary).FontSize(11).TextColor(ui.Hex("#9ca3af")).SingleLine()
+			ui.Text(c, res.Summary).FontSize(11).TextColor(pal.textMuted).SingleLine()
 		}
 
 		switch res.Kind {
 		case preview.KindNone:
-			ui.Text(c, "选择文件以查看预览（Tab 开关）").FontSize(12).TextColor(ui.Hex("#6b7280"))
+			ui.Text(c, "选择文件以查看预览（Tab 开关）").FontSize(12).TextColor(pal.textFaint)
 		case preview.KindLoading:
-			ui.Text(c, "正在加载预览...").FontSize(12).TextColor(ui.Hex("#93c5fd"))
+			ui.Text(c, "正在加载预览...").FontSize(12).TextColor(pal.accent)
 		case preview.KindError:
-			ui.Text(c, res.Error).FontSize(12).TextColor(ui.Hex("#fca5a5"))
+			ui.Text(c, res.Error).FontSize(12).TextColor(pal.errorText)
 		case preview.KindBinary:
-			ui.Text(c, "二进制或超大文件不显示正文").FontSize(12).TextColor(ui.Hex("#9ca3af"))
+			ui.Text(c, "二进制或超大文件不显示正文").FontSize(12).TextColor(pal.textMuted)
 		case preview.KindImage:
 			if res.Image != nil {
 				w := float32(res.ImageW)
@@ -58,10 +58,10 @@ func renderPreviewPane(c *ui.Context, res preview.Result) {
 			}
 			ui.Column(c).Fill().Grow(1).Gap(2).Children(func() {
 				for i := 0; i < limit; i++ {
-					ui.Text(c, res.Entries[i]).FontSize(11).TextColor(ui.Hex("#d1d5db")).SingleLine()
+					ui.Text(c, res.Entries[i]).FontSize(11).TextColor(pal.textBody).SingleLine()
 				}
 				if len(res.Entries) > limit {
-					ui.Text(c, "...").FontSize(11).TextColor(ui.Hex("#6b7280")).SingleLine()
+					ui.Text(c, "...").FontSize(11).TextColor(pal.textFaint).SingleLine()
 				}
 			})
 		case preview.KindText, preview.KindMarkdown, preview.KindPDF:
@@ -72,7 +72,7 @@ func renderPreviewPane(c *ui.Context, res preview.Result) {
 			ui.Column(c).Fill().Grow(1).Gap(1).Children(func() {
 				for _, ln := range lines {
 					ln = strings.TrimRight(ln, "\r")
-					ui.Text(c, ln).FontSize(11).TextColor(ui.Hex("#e5e7eb")).SingleLine()
+					ui.Text(c, ln).FontSize(11).TextColor(pal.previewText).SingleLine()
 				}
 			})
 		}

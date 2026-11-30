@@ -13,6 +13,7 @@ import (
 )
 
 func (a *App) renderMainWindow(c *ui.Context) {
+	pal := applyTheme(c, a.ThemeModeForRender())
 	a.registerCommonShortcuts(c)
 	a.syncUIQueryBeforeRender()
 
@@ -44,7 +45,7 @@ func (a *App) renderMainWindow(c *ui.Context) {
 	a.EnsureViewportLoaded(snap, firstVis, lastVis)
 	a.notifyVisibleIcons(snap, firstVis, lastVis)
 
-	ui.Column(c).Fill().Padding(12).Gap(8).Background(ui.Hex("#16181d")).Children(func() {
+	ui.Column(c).Fill().Padding(12).Gap(8).Background(pal.window).Children(func() {
 		// Top search & DSL bar
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
 			input := ui.TextInput(c, &a.uiQueryBuf).
@@ -77,7 +78,7 @@ func (a *App) renderMainWindow(c *ui.Context) {
 
 		// Sort controls
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "排序:").FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
+			ui.Text(c, "排序:").FontSize(12).TextColor(pal.textMuted).SingleLine()
 			sortButtons := []struct {
 				label string
 				order uint8
@@ -107,25 +108,25 @@ func (a *App) renderMainWindow(c *ui.Context) {
 		})
 
 		if len(warnings) > 0 {
-			ui.Row(c).FillWidth().Padding(6, 10).Radius(6).Background(ui.Hex("#3b2a14")).Children(func() {
-				ui.Text(c, strings.Join(warnings, " | ")).FontSize(12).TextColor(ui.Hex("#fcd34d")).SingleLine()
+			ui.Row(c).FillWidth().Padding(6, 10).Radius(6).Background(pal.warnBG).Children(func() {
+				ui.Text(c, strings.Join(warnings, " | ")).FontSize(12).TextColor(pal.warnText).SingleLine()
 			})
 		}
 
 		if snap.Indexing {
-			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(ui.Hex("#1e293b")).Children(func() {
+			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(pal.banner).Children(func() {
 				msg := fmt.Sprintf("正在建立索引 · 已索引 %d 项", snap.IndexedNodes)
-				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(ui.Hex("#93c5fd")).SingleLine()
+				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(pal.accent).SingleLine()
 			})
 		}
 
 		if snap.Disconnected || snap.Error != "" {
-			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(ui.Hex("#3a1c20")).Children(func() {
+			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(pal.errorBG).Children(func() {
 				msg := snap.Error
 				if msg == "" {
 					msg = "未连接到本地 Xift Daemon"
 				}
-				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(ui.Hex("#fca5a5")).SingleLine()
+				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(pal.errorText).SingleLine()
 				if ui.Button(c, "重试连接").Clicked() {
 					a.RetrySearch()
 				}
@@ -136,11 +137,11 @@ func (a *App) renderMainWindow(c *ui.Context) {
 		ui.Row(c).Fill().Grow(1).Gap(10).Children(func() {
 			ui.Column(c).Fill().Grow(1).Gap(4).Children(func() {
 				// Four-column header: Name, Path, Size, ModTime
-				ui.Row(c).FillWidth().Padding(5, 10).Gap(12).Background(ui.Hex("#1f232c")).Children(func() {
-					ui.Text(c, "名称").Width(240).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
-					ui.Text(c, "路径").Grow(1).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
-					ui.Text(c, "大小").Width(92).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
-					ui.Text(c, "修改时间").Width(136).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
+				ui.Row(c).FillWidth().Padding(5, 10).Gap(12).Background(pal.header).Children(func() {
+					ui.Text(c, "名称").Width(240).FontSize(12).TextColor(pal.textMuted).SingleLine()
+					ui.Text(c, "路径").Grow(1).FontSize(12).TextColor(pal.textMuted).SingleLine()
+					ui.Text(c, "大小").Width(92).FontSize(12).TextColor(pal.textMuted).SingleLine()
+					ui.Text(c, "修改时间").Width(136).FontSize(12).TextColor(pal.textMuted).SingleLine()
 				})
 
 				// Virtualized 4-column list bounded strictly by snap.Retained
@@ -152,32 +153,32 @@ func (a *App) renderMainWindow(c *ui.Context) {
 						emptyText = "未找到匹配文件"
 					}
 					ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
-						ui.Text(c, emptyText).FontSize(13).TextColor(ui.Hex("#9ca3af"))
+						ui.Text(c, emptyText).FontSize(13).TextColor(pal.textMuted)
 					})
 				} else {
 					ui.List(c, &a.listState, count, func(i int) {
 						row, ok := snap.RowAt(i)
-						bg := ui.Hex("#16181d")
+						bg := pal.window
 						if i == selIdx {
-							bg = ui.Hex("#264f78")
+							bg = pal.rowSelected
 						} else if i%2 == 1 {
-							bg = ui.Hex("#1a1d24")
+							bg = pal.rowAlt
 						}
 
 						r := ui.Row(c).FillWidth().Height(30).Padding(0, 10).Gap(10).Background(bg).Children(func() {
 							if !ok {
-								ui.Text(c, "加载视口中...").FontSize(12).TextColor(ui.Hex("#6b7280")).SingleLine()
+								ui.Text(c, "加载视口中...").FontSize(12).TextColor(pal.textFaint).SingleLine()
 								return
 							}
 							isDir := (row.Flags & storage.FlagDir) != 0
 							if bmp := a.icons.IconFor(row.Name, row.Path, isDir); bmp != nil {
 								ui.Image(c, bmp).Size(18, 18)
 							}
-							spans := BuildHighlightSpans(row.Name, row.Highlights, ui.Hex("#f3f4f6"), ui.Hex("#fde047"), ui.Hex("#422006"))
+							spans := BuildHighlightSpans(row.Name, row.Highlights, pal.text, pal.hitText, pal.hitBG)
 							ui.RichText(c, spans...).Width(220).FontSize(13).SingleLine()
-							ui.Text(c, filepath.Dir(row.Path)).Grow(1).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
-							ui.Text(c, formatSize(row.Size, isDir)).Width(92).FontSize(12).TextColor(ui.Hex("#d1d5db")).SingleLine()
-							ui.Text(c, formatModTime(row.ModTime)).Width(136).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
+							ui.Text(c, filepath.Dir(row.Path)).Grow(1).FontSize(12).TextColor(pal.textMuted).SingleLine()
+							ui.Text(c, formatSize(row.Size, isDir)).Width(92).FontSize(12).TextColor(pal.textBody).SingleLine()
+							ui.Text(c, formatModTime(row.ModTime)).Width(136).FontSize(12).TextColor(pal.textMuted).SingleLine()
 						})
 						if ok {
 							if cleanPath, err := platform.ValidateAbsolutePath(row.Path); err == nil {
@@ -206,7 +207,7 @@ func (a *App) renderMainWindow(c *ui.Context) {
 			})
 
 			if previewOpen {
-				renderPreviewPane(c, a.previewMgr.Snapshot())
+				renderPreviewPane(c, a.previewMgr.Snapshot(), pal)
 			}
 		})
 
@@ -225,8 +226,8 @@ func (a *App) renderMainWindow(c *ui.Context) {
 		if statusMsg != "" {
 			summary = statusMsg + "  |  " + summary
 		}
-		ui.Text(c, summary).FontSize(12).TextColor(ui.Hex("#9ca3af")).SingleLine()
+		ui.Text(c, summary).FontSize(12).TextColor(pal.textMuted).SingleLine()
 	})
 
-	a.renderSettingsModal(c)
+	a.renderSettingsModal(c, pal)
 }
