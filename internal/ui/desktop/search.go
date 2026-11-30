@@ -551,6 +551,35 @@ type indexAdminClient interface {
 	Admin(ctx context.Context, op string, payload []byte) ([]byte, error)
 }
 
+// RefreshIndexStatus queries first-scan progress immediately, without waiting
+// for a search to return empty. The UI calls it when a window is shown so an
+// in-progress first scan is visible from the first frame.
+func (s *SearchController) RefreshIndexStatus() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	gen := s.queryGen
+	s.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), s.requestTimeout)
+		defer cancel()
+		client, err := s.ensureClient(ctx)
+		if err != nil {
+			// The tray host may still be starting the daemon; keep polling so
+			// progress appears as soon as it answers.
+			s.startIndexPolling()
+			return
+		}
+		s.refreshIndexStatus(ctx, client, gen)
+	}()
+}
+
 // refreshIndexStatus reads index.status once after an empty result so the UI can
 // show progress while the daemon is still building its first index.
 func (s *SearchController) refreshIndexStatus(ctx context.Context, client SearchClient, gen uint64) {
