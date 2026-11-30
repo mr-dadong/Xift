@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
@@ -173,5 +174,22 @@ func TestThemeChangeNotifiesTheTrayHost(t *testing.T) {
 	}
 	if len(notified) != 1 || notified[0] != settings.ThemeDark {
 		t.Errorf("theme requester saw %v, want [dark]", notified)
+	}
+}
+
+func TestThemeChangeAppliesToTheWindowsOwnAppearanceSource(t *testing.T) {
+	store := &themeTestStore{loaded: settings.Settings{Hotkey: settings.DefaultHotkey}}
+	app := newThemeTestApp(t, store)
+
+	old := setThemeSource
+	var applied []string
+	setThemeSource = func(mode mygo.ThemeSource) { applied = append(applied, string(mode)) }
+	t.Cleanup(func() { setThemeSource = old })
+
+	if err := app.SetThemeModePersisted(settings.ThemeLight); err != nil {
+		t.Fatalf("SetThemeModePersisted: %v", err)
+	}
+	if len(applied) != 1 || applied[0] != string(ThemeSourceForMode(settings.ThemeLight)) {
+		t.Errorf("local appearance source saw %v, want [light]", applied)
 	}
 }

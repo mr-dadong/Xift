@@ -1,11 +1,17 @@
 package desktop
 
 import (
+	"github.com/egoist/mygo"
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
 
 // The saved appearance choice lives in App.themeMode: the render pass reads
 // it on the UI thread and the settings page changes it.
+
+// setThemeSource hands the appearance to MyGo's app-level source, which draws
+// the title bar and native menus of this process's window. Tests replace it so
+// they never touch the OS.
+var setThemeSource = mygo.Theme.SetSource
 
 // ThemeMode reports the saved appearance choice.
 func (a *App) ThemeMode() string {
@@ -58,6 +64,9 @@ func (a *App) SetThemeRequester(fn func(mode string)) {
 func (a *App) SetThemeModePersisted(mode string) error {
 	mode = settings.NormalizeTheme(mode)
 	a.SetThemeMode(mode)
+	// The window's own title bar follows this process's appearance source;
+	// the requester only tells the tray host, whose window is a different one.
+	setThemeSource(ThemeSourceForMode(mode))
 
 	a.mu.Lock()
 	dir := a.settingsDir
