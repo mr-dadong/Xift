@@ -334,8 +334,8 @@ func TestFirstScanIsolatesVolumeFailure(t *testing.T) {
 	defer fs.Close()
 
 	st := waitFirstScan(t, fs)
-	if st.Done != true || st.Scanning {
-		t.Fatalf("status = %+v, want done after partial failure", st)
+	if st.Done || st.Scanning {
+		t.Fatalf("status = %+v, want incomplete after partial failure", st)
 	}
 	if st.IndexedNodes != 3 {
 		t.Fatalf("indexed_nodes = %d, want 3 from the good volume", st.IndexedNodes)
@@ -343,8 +343,8 @@ func TestFirstScanIsolatesVolumeFailure(t *testing.T) {
 	if st.LastError == "" {
 		t.Fatal("last_error is empty, want the failed volume error")
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "first-scan.done")); err != nil {
-		t.Fatalf("completion marker after partial failure: %v", err)
+	if _, err := os.Stat(filepath.Join(dataDir, "first-scan.done")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("marker after partial failure: err=%v, want not exist", err)
 	}
 	if got := store.LiveCount(); got != 3 {
 		t.Fatalf("live count = %d, want 3", got)

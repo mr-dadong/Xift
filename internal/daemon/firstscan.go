@@ -116,7 +116,9 @@ func (f *firstScan) run(ctx context.Context) {
 		}
 		successes++
 	}
-	if ctx.Err() != nil || successes == 0 {
+	// The marker means "every fixed volume was scanned"; a partial scan keeps
+	// done=false and last_error so status can report the incomplete index.
+	if ctx.Err() != nil || len(f.cfg.Volumes) == 0 || successes != len(f.cfg.Volumes) {
 		f.scanning.Store(false)
 		return
 	}
@@ -147,12 +149,13 @@ func (f *firstScan) scanVolume(ctx context.Context, vol provider.VolumeInfo) err
 		f.indexedNodes.Store(start)
 		return err
 	}
-	meta, err := sw.Commit(cursor)
-	if err != nil {
+	if _, err := sw.Commit(cursor); err != nil {
 		f.indexedNodes.Store(start)
 		return err
 	}
-	f.indexedNodes.Store(start + uint64(meta.NodeCount))
+	// Keep the running count: a volume larger than one dense chunk commits many
+	// segments, and the last segment's NodeCount alone would move the UI
+	// backwards.
 	return nil
 }
 
