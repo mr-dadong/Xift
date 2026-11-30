@@ -46,6 +46,7 @@ type DaemonStatusOutput struct {
 	ActiveSessions  uint32           `json:"active_sessions"`
 	RejectedConns   uint64           `json:"rejected_conns"`
 	Watch           *ipc.WatchStatus `json:"watch,omitempty"`
+	Index           *ipc.IndexStatus `json:"index,omitempty"`
 }
 
 // Run executes the xift CLI with the given arguments and IO streams, returning a process exit code.
@@ -456,6 +457,12 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 				out.Watch = &ws
 			}
 		}
+		if payload, aerr := cli.Admin(ctx, "index.status", nil); aerr == nil {
+			var is ipc.IndexStatus
+			if json.Unmarshal(payload, &is) == nil {
+				out.Index = &is
+			}
+		}
 		if asJSON {
 			enc := json.NewEncoder(stdout)
 			enc.SetEscapeHTML(false)
@@ -474,6 +481,17 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			fmt.Fprintf(stdout, "WatchEnabled:     %t\n", out.Watch.Enabled)
 			for _, v := range out.Watch.Volumes {
 				fmt.Fprintf(stdout, "WatchVol %d:       %s (cursor %d)\n", v.VolID, v.State, v.Cursor)
+			}
+		}
+		if out.Index != nil {
+			fmt.Fprintf(stdout, "IndexScanning:    %t\n", out.Index.Scanning)
+			fmt.Fprintf(stdout, "IndexDone:        %t\n", out.Index.Done)
+			fmt.Fprintf(stdout, "IndexedNodes:     %d\n", out.Index.IndexedNodes)
+			if out.Index.CurrentVolume != "" {
+				fmt.Fprintf(stdout, "IndexVolume:      %s\n", out.Index.CurrentVolume)
+			}
+			if out.Index.LastError != "" {
+				fmt.Fprintf(stdout, "IndexLastError:   %s\n", out.Index.LastError)
 			}
 		}
 		return 0

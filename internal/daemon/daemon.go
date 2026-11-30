@@ -26,6 +26,9 @@ type Config struct {
 	L2 *L2Config
 	// Watch optionally enables live kernel-event delivery. Nil disables it.
 	Watch *WatchConfig
+	// FirstScan optionally builds the initial index in the background. Nil or
+	// disabled keeps the static index only.
+	FirstScan *FirstScanConfig
 	// OnL2Ready is optionally invoked once the content index is open.
 	OnL2Ready func(*L2Pipeline)
 	// OnReady is optionally invoked once the IPC listener is bound and accepting connections.
@@ -80,6 +83,13 @@ func Run(ctx context.Context, cfg Config) error {
 		defer watch.Close()
 	}
 
+	var first *firstScan
+	if cfg.FirstScan != nil && cfg.FirstScan.Enabled {
+		first = newFirstScan(*cfg.FirstScan, store, dataDir)
+		first.start(ctx)
+		defer first.Close()
+	}
+
 	indexDir := filepath.Join(dataDir, "index")
 	frecencyStore, err := query.OpenFrecencyStore(filepath.Join(indexDir, "frecency.db"), query.FrecencyOptions{})
 	if err != nil {
@@ -110,6 +120,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if watch != nil {
 		backendOpts = append(backendOpts, ipc.WithWatchService(watch))
+	}
+	if first != nil {
+		backendOpts = append(backendOpts, ipc.WithIndexService(first))
 	}
 	backend := ipc.NewQueryBackend(store, qe, backendOpts...)
 	srv := ipc.NewServer(backend, cfg.ServerOptions)

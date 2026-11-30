@@ -37,6 +37,25 @@ type WatchStatus struct {
 	Volumes []VolumeWatchStatus `json:"volumes"`
 }
 
+// IndexStatus is the wire form of the daemon's first-scan progress.
+type IndexStatus struct {
+	Scanning      bool   `json:"scanning"`
+	Done          bool   `json:"done"`
+	IndexedNodes  uint64 `json:"indexed_nodes"`
+	CurrentVolume string `json:"current_volume,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
+// AdminIndex is implemented by the daemon's first-scan supervisor.
+type AdminIndex interface {
+	IndexStatus() IndexStatus
+}
+
+// WithIndexService attaches the first-scan status service handled by admin RPCs.
+func WithIndexService(i AdminIndex) QueryBackendOption {
+	return func(b *QueryBackend) { b.index = i }
+}
+
 // AdminWatch is implemented by the daemon's live-watch supervisor.
 type AdminWatch interface {
 	WatchStatus() WatchStatus
@@ -119,6 +138,12 @@ func (b *QueryBackend) Admin(ctx context.Context, op string, payload []byte) ([]
 			out.Roots = []string{}
 		}
 		return json.Marshal(out)
+
+	case "index.status":
+		if b.index == nil {
+			return json.Marshal(IndexStatus{})
+		}
+		return json.Marshal(b.index.IndexStatus())
 
 	case "watch.status":
 		if b.watch == nil {
