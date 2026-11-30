@@ -28,7 +28,7 @@ func TestReviewRegressionTraySupervisorNoDeadlockOnConcurrentHiddenAndQuit(t *te
 			},
 		})
 
-		sup.ShowLauncher()
+		sup.ShowMain()
 
 		done := make(chan struct{})
 		go func() {
@@ -80,7 +80,7 @@ func TestReviewRegressionTraySupervisorConcurrentSetWarningsAndShow(t *testing.T
 	})
 	defer sup.Quit()
 
-	sup.ShowLauncher()
+	sup.ShowMain()
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -89,8 +89,8 @@ func TestReviewRegressionTraySupervisorConcurrentSetWarningsAndShow(t *testing.T
 			defer wg.Done()
 			for j := 0; j < 20; j++ {
 				sup.SetWarnings([]string{fmt.Sprintf("warn-%d-%d", id, j)})
-				sup.ShowExplorer()
-				sup.ShowLauncher()
+				sup.ShowMain()
+				sup.ShowMain()
 			}
 		}(i)
 	}
@@ -111,16 +111,16 @@ func TestReviewRegressionTraySupervisorPreReclaimReshowPreservesLiveQuery(t *tes
 	})
 	defer sup.Quit()
 
-	sup.ShowLauncher()
+	sup.ShowMain()
 	w1 := workers[0]
 	w1.emitEvent(WorkerEvent{Evt: "query", Query: "旧查询"})
 	waitForCondition(t, time.Second, func() bool { return sup.RetainedQuery() == "旧查询" })
 
 	// Pre-30s mode switch to live worker must NOT send stale retainedQuery.
-	sup.ShowExplorer()
+	sup.ShowMain()
 	waitForCondition(t, time.Second, func() bool {
 		cmds := w1.commands()
-		return len(cmds) >= 2 && cmds[len(cmds)-1].Mode == "explorer"
+		return len(cmds) >= 2 && cmds[len(cmds)-1].Mode == "main"
 	})
 	cmds := w1.commands()
 	lastCmd := cmds[len(cmds)-1]
@@ -133,7 +133,7 @@ func TestReviewRegressionTraySupervisorPreReclaimReshowPreservesLiveQuery(t *tes
 	clk.Advance(30 * time.Second)
 	waitForCondition(t, time.Second, func() bool { return !sup.Stats().WorkerAlive })
 
-	sup.ShowLauncher()
+	sup.ShowMain()
 	if len(workers) != 2 {
 		t.Fatalf("expected second worker after reclaim, got %d", len(workers))
 	}

@@ -27,6 +27,13 @@ type TraySupervisorConfig struct {
 	Clock     Clock
 	Spawner   WorkerSpawner
 	OnError   func(err error)
+	// HotkeyBinder rebinds the OS shortcut when the settings page requests it.
+	// A nil binder reports the request as unsupported rather than pretending.
+	HotkeyBinder HotkeyBinder
+	// HotkeyStore persists a successfully rebound shortcut.
+	HotkeyStore SettingsStore
+	// SettingsDir is where HotkeyStore writes.
+	SettingsDir string
 }
 
 // SupervisorStats reports worker subprocess lifecycle counters and current PID.
@@ -76,9 +83,12 @@ func (h *workerHandle) sendQuitAndClose() {
 // restarts, and terminates the GPU worker subprocess on reclamation so the OS
 // reclaims 100% of graphics driver memory.
 type TraySupervisor struct {
-	spawner   WorkerSpawner
-	onError   func(error)
-	lifecycle *Lifecycle
+	spawner      WorkerSpawner
+	onError      func(error)
+	hotkeyBinder HotkeyBinder
+	hotkeyStore  SettingsStore
+	settingsDir  string
+	lifecycle    *Lifecycle
 
 	mu             sync.Mutex
 	worker         *workerHandle
@@ -91,8 +101,11 @@ type TraySupervisor struct {
 // NewTraySupervisor constructs a TraySupervisor that manages on-demand window workers.
 func NewTraySupervisor(cfg TraySupervisorConfig) *TraySupervisor {
 	s := &TraySupervisor{
-		spawner: cfg.Spawner,
-		onError: cfg.OnError,
+		spawner:      cfg.Spawner,
+		onError:      cfg.OnError,
+		hotkeyBinder: cfg.HotkeyBinder,
+		hotkeyStore:  cfg.HotkeyStore,
+		settingsDir:  cfg.SettingsDir,
 	}
 
 	s.lifecycle = NewLifecycle(LifecycleConfig{
@@ -114,14 +127,9 @@ func NewTraySupervisor(cfg TraySupervisorConfig) *TraySupervisor {
 	return s
 }
 
-// ShowLauncher displays or focuses the Launcher window.
-func (s *TraySupervisor) ShowLauncher() {
-	s.lifecycle.Show(ModeLauncher)
-}
-
-// ShowExplorer displays or focuses the Explorer window.
-func (s *TraySupervisor) ShowExplorer() {
-	s.lifecycle.Show(ModeExplorer)
+// ShowMain displays or focuses the single main window.
+func (s *TraySupervisor) ShowMain() {
+	s.lifecycle.Show(ModeMain)
 }
 
 // Hide hides the active window and arms the 30-second idle worker reclamation timer.
@@ -144,6 +152,40 @@ func (s *TraySupervisor) RetainedQuery() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.retainedQuery
+}
+
+// SetHotkey asks the live worker to rebind, so its settings page reflects the
+// binding the tray host owns.
+func (s *TraySupervisor) SetHotkey(acc string) {
+	s.mu.Lock()
+	h := s.worker
+	s.mu.Unlock()
+	if h != nil {
+		_ = h.writeCmd(WorkerCommand{Cmd: "set-hotkey", Hotkey: acc})
+	}
+}
+
+// handleHotkeyRequest rebinds, persists, and answers the worker.
+//
+// The worker validated the combination already; a failed bind must leave the
+// previous binding in place, so nothing is persisted until Bind succeeds.
+func (s *TraySupervisor) handleHotkeyRequest(h *workerHandle, acc string) {
+	if s.hotkeyBinder == nil {
+		_ = h.writeCmd(WorkerCommand{Cmd: "set-hotkey", Hotkey: acc, Error: "当前平台不支持修改快捷键"})
+		return
+	}
+	if err := s.hotkeyBinder.Bind(acc); err != nil {
+		_ = h.writeCmd(WorkerCommand{Cmd: "set-hotkey", Hotkey: acc, Error: err.Error()})
+		return
+	}
+	if s.hotkeyStore != nil && s.settingsDir != "" {
+		if err := s.hotkeyStore.Save(s.settingsDir, settingsPayload(acc)); err != nil {
+			// The binding works for this session; report the persistence failure.
+			_ = h.writeCmd(WorkerCommand{Cmd: "set-hotkey", Hotkey: acc, Error: "已生效但保存失败: " + err.Error()})
+			return
+		}
+	}
+	_ = h.writeCmd(WorkerCommand{Cmd: "set-hotkey", Hotkey: acc})
 }
 
 // SetWarnings updates platform shortcut/tray warnings and pushes them to any live worker.
@@ -292,6 +334,10 @@ func (s *TraySupervisor) monitorWorker(h *workerHandle) {
 			// Dispatch asynchronously so monitorWorker never blocks on Lifecycle.mu
 			// while stopWorker waits for h.done under Lifecycle.mu.
 			go s.lifecycle.Hide()
+		case "set-hotkey-request":
+			// Rebinding must not run on the worker's stdout scanner: it touches
+			// the OS and may block.
+			go s.handleHotkeyRequest(h, evt.Hotkey)
 		}
 	}
 

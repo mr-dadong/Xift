@@ -420,13 +420,13 @@ connection; `Status` and other stateless calls stay parallel.
 Double-click the executable (no arguments) or use the explicit role. The tray host
 now owns the local daemon lifecycle: it adopts an already-running `xift daemon` or
 starts one itself (default data directory, no console window on Windows). A fresh
-index is built in the background, and Launcher shows `building index · N items`
+index is built in the background, and the window shows `building index · N items`
 instead of a connection error while that scan runs. Terminal launches keep their
 console; double-click launches hide the leftover one.
 
 ```bash
 # 1. Double-click xift, or run it with no arguments:
-#    tray host + Launcher + managed daemon + first index in the background
+#    tray host + main window + managed daemon + first index in the background
 xift
 
 # 2. Optional: run the daemon yourself (the tray host adopts it)
@@ -434,15 +434,17 @@ xift daemon             # live watch on by default; --watch=false for a static i
                         # --first-scan=false disables the automatic first index
 
 # 3. Desktop search UI roles
-xift ui                 # explicit role, starts in Launcher mode
-xift ui -mode explorer  # starts in multi-column Explorer mode
+xift ui                 # explicit role, opens the main window
+xift ui -mode tray      # stay resident in the tray, no window
 xift ui -mode tray      # starts resident in the system tray
 ```
 
 | Binding | Action |
 | :--- | :--- |
-| `Alt+Space` | Global shortcut to focus/open **Launcher** quick-search panel |
-| `Ctrl+Alt+Space` | Global shortcut to focus/open **Explorer** multi-column window |
+| `Ctrl+Alt+Space` | Global shortcut to focus/open the main window (configurable in Settings) |
+
+The shortcut is stored in `settings.json` in the data directory and can be changed
+from the in-window Settings button; a change takes effect immediately.
 | `↑` / `↓` | Move selection within retained search results |
 | `Enter` | Open selected file with default OS application (also records Frecency) |
 | `Ctrl+Enter` | Reveal selected file in OS file manager (also records Frecency) |
@@ -494,7 +496,7 @@ xift --daemon ext:go --limit 50                      # query the running daemon 
 | :--- | :--- | :-: |
 | **0 · Spike** | MyGo `ui.List` 3M-row stress demo · Pure Go MFT scan + two-pass pruning | ✅ |
 | **1 · Tier 1 engine** | Columnar storage + `mmap` + MemTable + WAL · 3-level pruner · 3 OS providers · 150 ms batcher · query DSL · CLI | ✅ |
-| **2 · Native UI** | Secure IPC & viewport RPC · Launcher + Explorer windows · Fuzzy / Pinyin / Frecency · icon atlas · native context menu & drag-out · previews | ✅ |
+| **2 · Native UI** | Secure IPC & viewport RPC · single main window · Fuzzy / Pinyin / Frecency · icon atlas · native context menu & drag-out · previews | ✅ |
 | **3 · 100M+ & ecosystem** | Tier 2 LSM + Trigram + fixed-budget LRU · full-text for whitelisted dirs · offline volume snapshots · MCP server | 🔭 |
 
 ---
@@ -503,6 +505,10 @@ xift --daemon ext:go --limit 50                      # query the running daemon 
 
 ```bash
 git clone https://github.com/mr-dadong/Xift.git && cd Xift
+
+# Build for the host: Windows artifacts are GUI-subsystem (see the note below)
+make dist
+make check-subsystem   # fails if dist/xift.exe drifted back to console subsystem
 
 # Unit tests: always CGO-free
 CGO_ENABLED=0 go test ./...
@@ -518,6 +524,28 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 1000000 -dirs 100000 -queries 30
 CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 50
 #   extra flags: -data-dir <dir> -keep -tier2=false -cache-bytes <n> -terms 'a|b' -json
 ```
+
+### Windows: the artifact is a GUI-subsystem binary with resources
+
+The Windows binary also carries its icon and version metadata. Xift builds with
+plain `go build`, so `cmd/xift-winres` generates a `.syso` resource object from
+`assets/icons/xift.ico`; the Go linker picks it up from the main package. It runs
+on any host (including the Linux release runners) and adds no dependency.
+
+### Windows: the artifact is a GUI-subsystem binary
+
+The single `xift` binary also carries the desktop UI role, so Windows builds link
+with `-H=windowsgui`. A console-subsystem image would open a terminal window on
+every double-click — under `conhost`, and under Windows Terminal (ConPTY) as
+well. The CLI role compensates at runtime: it reattaches to the parent console
+(`AttachConsole(ATTACH_PARENT_PROCESS)`) unless the launch came from a desktop
+shell or the parent already handed it a pipe, which keeps terminal output,
+pipelines and redirection working.
+
+Platform note: PowerShell does not redirect a GUI-subsystem process's own writes
+to a file (`xift --version > out.txt` yields an empty file), while `cmd.exe` and
+POSIX shells do. This is PowerShell's own behaviour for GUI-subsystem children,
+not something Xift can change; use `| Out-File` or run such commands from `cmd`.
 
 <details>
 <summary><b>Repository layout</b></summary>

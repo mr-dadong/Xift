@@ -414,10 +414,10 @@ res, err := client.SearchFiles(ctx, sdk.SearchFilesRequest{
 
 ### 🖥️ 桌面 UI（`xift ui`）
 
-双击可执行文件（零参数）或以显式角色启动即可。托盘宿主现在负责本地 daemon 生命周期：先探测端点，已运行的 `xift daemon` 直接收养，否则自动拉起（默认数据目录，Windows 下无控制台窗口）。全新索引会在后台建立，首扫期间 Launcher 以「正在建立索引 · 已索引 N 项」替代连接错误横幅，完成后自动重放当前查询。终端启动保留控制台，双击启动隐藏残留控制台。
+双击可执行文件（零参数）或以显式角色启动即可。托盘宿主现在负责本地 daemon 生命周期：先探测端点，已运行的 `xift daemon` 直接收养，否则自动拉起（默认数据目录，Windows 下无控制台窗口）。全新索引会在后台建立，首扫期间窗口以「正在建立索引 · 已索引 N 项」替代连接错误横幅，完成后自动重放当前查询。终端启动保留控制台，双击启动不产生任何控制台或终端窗口。
 
 ```bash
-# 1. 双击 xift 或零参数启动：托盘宿主 + Launcher + 托管 daemon + 后台首扫
+# 1. 双击 xift 或零参数启动：托盘宿主 + 主窗口 + 托管 daemon + 后台首扫
 xift
 
 # 2. 可选：自行启动 daemon（托盘宿主会收养，不重复拉起）
@@ -425,15 +425,16 @@ xift daemon             # 默认开启实时监听；--watch=false 使用静态�
                         # --first-scan=false 关闭自动首扫
 
 # 3. 桌面搜索 UI 角色
-xift ui                 # 显式角色，默认以 Launcher 快搜窗启动
-xift ui -mode explorer  # 以四列 Explorer 主窗启动
+xift ui                 # 显式角色，打开主窗口
+xift ui -mode tray      # 常驻托盘，不打开窗口
 xift ui -mode tray      # 仅驻留系统托盘，按需唤起
 ```
 
 | 快捷键 | 操作 |
 | :--- | :--- |
-| `Alt+Space` | 全局唤起 / 聚焦 **Launcher** 悬浮快搜窗 |
-| `Ctrl+Alt+Space` | 全局唤起 / 聚焦 **Explorer** 四列主窗 |
+| `Ctrl+Alt+Space` | 全局唤起 / 聚焦主窗口（可在设置页修改） |
+
+快捷键保存在数据目录的 `settings.json`，可在窗口内「设置」按钮中修改，改完立即生效。
 | `↑` / `↓` | 在可浏览结果范围内上下选择 |
 | `Enter` | 使用系统默认应用打开所选文件（同步更新 Frecency 排序权重） |
 | `Ctrl+Enter` | 在系统文件管理器中定位所选文件目录（同步更新 Frecency 排序权重） |
@@ -485,7 +486,7 @@ xift --daemon ext:go --limit 50                      # 通过 IPC 查询运行�
 | :--- | :--- | :-: |
 | **0 · 技术 Spike** | MyGo `ui.List` 300 万行压测 · Pure Go MFT 扫描与两阶段剪枝 | ✅ |
 | **1 · Tier 1 引擎** | 列式存储 + `mmap` + MemTable + WAL · 三级剪枝 · 三端采集器 · 150 ms 批处理 · 查询 DSL · CLI | ✅ |
-| **2 · 原生 UI** | 安全 IPC 与视口分页 RPC · Launcher 浮窗 + Explorer 主窗 · 模糊 / 拼音 / Frecency · 图标图集 · 原生右键与拖拽 · 内置预览 | ✅ |
+| **2 · 原生 UI** | 安全 IPC 与视口分页 RPC · 单一主窗口 · 模糊 / 拼音 / Frecency · 图标图集 · 原生右键与拖拽 · 内置预览 | ✅ |
 | **3 · 亿级与生态** | Tier 2 LSM + Trigram + 固定预算 LRU · 白名单目录全文 · 离线卷快照 · MCP Server | 🔭 |
 
 ---
@@ -494,6 +495,10 @@ xift --daemon ext:go --limit 50                      # 通过 IPC 查询运行�
 
 ```bash
 git clone https://github.com/mr-dadong/Xift.git && cd Xift
+
+# 针对当前主机构建：Windows 产物为 GUI 子系统（见下方说明）
+make dist
+make check-subsystem   # 若 dist/xift.exe 退回控制台子系统则失败
 
 # 单元测试（始终零 CGO）
 CGO_ENABLED=0 go test ./...
@@ -509,6 +514,18 @@ CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 1000000 -dirs 100000 -queries 30
 CGO_ENABLED=0 go run ./cmd/xift-bench -nodes 100000000 -dirs 10000000 -queries 50
 #   其他参数：-data-dir <dir> -keep -tier2=false -cache-bytes <n> -terms 'a|b' -json
 ```
+
+### Windows：产物为带资源段的 GUI 子系统二进制
+
+Windows 产物同时携带图标与版本信息。Xift 用普通 `go build` 构建，因此由
+`cmd/xift-winres` 从 `assets/icons/xift.ico` 生成 `.syso` 资源对象，Go 链接器会自动
+从 main 包吸收它；该工具在任意宿主机（含 Linux 发布 runner）上运行，不新增依赖。
+
+### Windows：产物为 GUI 子系统二进制
+
+单一 `xift` 二进制同时承载桌面 UI 角色，因此 Windows 构建链一律链接 `-H=windowsgui`。控制台子系统产物会让每次双击都弹出终端窗口——无论默认终端是 `conhost` 还是 Windows Terminal（ConPTY）。CLI 角色在运行期补偿：除非启动方是桌面 shell 或父进程已注入管道，否则附加父控制台（`AttachConsole(ATTACH_PARENT_PROCESS)`），从而保留终端可见输出、管道与重定向。
+
+平台说明：PowerShell 不会把 GUI 子系统进程自身写入的内容重定向到文件（`xift --version > out.txt` 得到空文件），而 `cmd.exe` 与 POSIX shell 可以。这是 PowerShell 对 GUI 子系统子进程的既有行为，Xift 无法改变；此类命令请改用 `| Out-File` 或在 `cmd` 中执行。
 
 <details>
 <summary><b>目录结构</b></summary>

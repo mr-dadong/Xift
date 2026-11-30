@@ -41,18 +41,10 @@ type mygoTrayBackend struct {
 func (b mygoTrayBackend) Create(cb TrayCallbacks) (TrayHandle, error) {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label: "打开快搜窗 (Launcher)",
+			Label: "打开主窗口",
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				if cb.OnShowLauncher != nil {
-					cb.OnShowLauncher()
-				}
-			},
-		},
-		{
-			Label: "打开主窗口 (Explorer)",
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				if cb.OnShowExplorer != nil {
-					cb.OnShowExplorer()
+				if cb.OnShowMain != nil {
+					cb.OnShowMain()
 				}
 			},
 		},
@@ -78,8 +70,8 @@ func (b mygoTrayBackend) Create(cb TrayCallbacks) (TrayHandle, error) {
 		return nil, err
 	}
 	t.OnClick(func() {
-		if cb.OnShowLauncher != nil {
-			cb.OnShowLauncher()
+		if cb.OnShowMain != nil {
+			cb.OnShowMain()
 		}
 	})
 	return t, nil
