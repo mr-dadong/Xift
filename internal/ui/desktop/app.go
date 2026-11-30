@@ -143,6 +143,9 @@ func NewApp(cfg AppConfig) *App {
 						a.Hide()
 					})
 				}
+				// Surface a running first scan immediately instead of waiting for
+				// the user to submit an empty query.
+				a.search.RefreshIndexStatus()
 				if recreated {
 					if q != "" {
 						a.search.Reconnect()
