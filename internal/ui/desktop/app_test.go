@@ -116,20 +116,20 @@ func TestAppSwitchModePreservesQueryText(t *testing.T) {
 	}
 	app, host, _, _ := newTestAppWithRows(t, rows)
 
-	app.ShowLauncher()
+	app.ShowMain()
 	app.SetQueryInput("报告 ext:pdf")
 	waitForCondition(t, 2*time.Second, func() bool {
 		return len(app.SearchSnapshot().Rows) == 2
 	})
 
-	app.ShowExplorer()
-	if app.ActiveMode() != ModeExplorer {
-		t.Fatalf("expected ModeExplorer, got %v", app.ActiveMode())
+	app.ShowMain()
+	if app.ActiveMode() != ModeMain {
+		t.Fatalf("expected ModeMain, got %v", app.ActiveMode())
 	}
 	if app.QueryInput() != "报告 ext:pdf" {
 		t.Fatalf("query text lost on switch to Explorer: got %q", app.QueryInput())
 	}
-	if host.lastMode != ModeExplorer {
+	if host.lastMode != ModeMain {
 		t.Fatalf("expected host lastMode Explorer, got %v", host.lastMode)
 	}
 }
@@ -142,7 +142,7 @@ func TestAppArrowNavigationAndFileActions(t *testing.T) {
 	}
 	app, _, opener, _ := newTestAppWithRows(t, rows)
 
-	app.ShowLauncher()
+	app.ShowMain()
 	app.SetQueryInput("报告")
 	waitForCondition(t, 2*time.Second, func() bool {
 		return len(app.SearchSnapshot().Rows) == 3
@@ -178,7 +178,7 @@ func TestAppArrowNavigationAndFileActions(t *testing.T) {
 func TestAppNoSelectionExecutesNoFileOperation(t *testing.T) {
 	app, _, opener, _ := newTestAppWithRows(t, nil)
 
-	app.ShowLauncher()
+	app.ShowMain()
 	app.ClearSelection()
 	if err := app.OpenSelected(); err != nil {
 		t.Fatalf("OpenSelected with no selection returned error: %v", err)
@@ -194,13 +194,13 @@ func TestAppNoSelectionExecutesNoFileOperation(t *testing.T) {
 func TestAppEscapeHidesAndDuplicateInvokeOnlyFocuses(t *testing.T) {
 	app, host, _, _ := newTestAppWithRows(t, nil)
 
-	app.ShowLauncher()
-	app.ShowLauncher()
+	app.ShowMain()
+	app.ShowMain()
 	if host.recreateCnt != 1 {
-		t.Fatalf("duplicate ShowLauncher must not recreate window, got recreateCnt=%d", host.recreateCnt)
+		t.Fatalf("duplicate ShowMain must not recreate window, got recreateCnt=%d", host.recreateCnt)
 	}
-	if host.showCalls != 2 || app.ActiveMode() != ModeLauncher {
-		t.Fatalf("expected second ShowLauncher to focus existing window, showCalls=%d mode=%v", host.showCalls, app.ActiveMode())
+	if host.showCalls != 2 || app.ActiveMode() != ModeMain {
+		t.Fatalf("expected second ShowMain to focus existing window, showCalls=%d mode=%v", host.showCalls, app.ActiveMode())
 	}
 
 	app.HandleEscape()
@@ -214,7 +214,7 @@ func TestAppTextInputTriggersRealSearch(t *testing.T) {
 		{NodeID: 1, Name: "报告_1.pdf", Path: `C:\docs\报告_1.pdf`},
 	}
 	app, _, _, _ := newTestAppWithRows(t, rows)
-	app.ShowLauncher()
+	app.ShowMain()
 
 	tt := ui.NewTester(app.renderView, 760, 480)
 	tt.Frame()

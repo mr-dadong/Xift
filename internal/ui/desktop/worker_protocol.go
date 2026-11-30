@@ -12,6 +12,11 @@ type WorkerCommand struct {
 	Mode     string   `json:"mode,omitempty"`
 	Query    string   `json:"query,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
+	// Hotkey carries the binding in effect for the show command, the requested
+	// combination for set-hotkey-request, and the outcome for set-hotkey.
+	Hotkey string `json:"hotkey,omitempty"`
+	// Error explains a rejected hotkey request.
+	Error string `json:"error,omitempty"`
 }
 
 // WorkerEvent is a JSON-line message sent from the MyGo window worker subprocess
@@ -24,6 +29,10 @@ type WorkerEvent struct {
 	Created   uint64 `json:"created,omitempty"`
 	Destroyed uint64 `json:"destroyed,omitempty"`
 	Live      uint64 `json:"live,omitempty"`
+	// Hotkey reports the binding in effect after a set-hotkey request.
+	Hotkey string `json:"hotkey,omitempty"`
+	// Error carries why a set-hotkey request failed.
+	Error string `json:"error,omitempty"`
 }
 
 // WriteJSONLine marshals v as a single newline-terminated JSON frame.

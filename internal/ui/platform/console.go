@@ -3,8 +3,8 @@ package platform
 import "strings"
 
 // terminalParents are process names that own an interactive terminal console.
-// Launches from these keep the console visible so logs stay readable and the
-// user's terminal window is never hidden.
+// Launches from these keep their console output so command results and logs
+// stay readable.
 var terminalParents = map[string]bool{
 	"pwsh.exe":            true,
 	"powershell.exe":      true,
@@ -25,14 +25,18 @@ var terminalParents = map[string]bool{
 	"webstorm64.exe":      true,
 }
 
-// shellParents are desktop shells whose double-click launches get a hidden
-// console. Unknown parents are treated as terminals (keep) on the safe side.
+// shellParents are desktop shells. A launch from one is a double-click: it has
+// no parent console to attach, so the process must stay window-free.
+// Unknown parents are treated as terminals (attach, keep output) on the safe
+// side: a failed attach degrades quietly.
 var shellParents = map[string]bool{
 	"explorer.exe": true,
 }
 
 // ShouldHideConsole reports whether a launcher parent process indicates a
-// double-click style launch that should hide the host's console window.
+// double-click style launch. Despite the historical name (the Windows host used
+// to hide its console window) the predicate now decides whether the process may
+// reattach to a parent console: a shell launch must not.
 func ShouldHideConsole(parentName string) bool {
 	base := strings.ToLower(strings.TrimSpace(parentName))
 	// Normalize both separators so Windows paths classify correctly on any host.

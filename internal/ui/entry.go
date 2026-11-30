@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/desktop"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
+	"github.com/mr-dadong/Xift/internal/ui/settings"
 	"github.com/mr-dadong/Xift/internal/version"
 )
 
@@ -77,9 +79,6 @@ func RunMain(args []string, stdout, stderr io.Writer) int {
 // window worker subprocess and terminates it after 30s hidden so the OS reclaims
 // 100% of graphics driver memory.
 func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, stdout, stderr io.Writer) int {
-	// Double-click launches hide their leftover console; terminal launches keep it.
-	platform.HideConsoleIfShell()
-
 	if !requestSingleInstanceLock() {
 		fmt.Fprintln(stderr, "xift ui: another instance is already running")
 		return 0
@@ -94,6 +93,10 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 		OnError: func(err error) {
 			log.Printf("xift ui: window worker error: %v", err)
 		},
+		// The settings page lives in the worker; the host owns the OS binding.
+		HotkeyBinder: desktop.NewAdapterHotkeyBinder(adapter),
+		HotkeyStore:  desktop.NewFileSettingsStore(),
+		SettingsDir:  storage.DefaultDataDir(),
 	})
 	daemonSupervisor := desktop.NewDaemonSupervisor(desktop.DaemonSupervisorConfig{
 		Probe: desktop.NewIPCDaemonProbe(endpoint),
@@ -104,7 +107,7 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 	})
 
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
-		supervisor.ShowLauncher()
+		supervisor.ShowMain()
 	})
 
 	mygo.App.OnQuit(func() {
@@ -115,12 +118,20 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 
 	mygo.App.WhenReady(func() {
 		daemonSupervisor.Start(context.Background())
+
+		// The tray host owns the OS hotkey, so it applies the persisted value
+		// before Start registers anything.
+		dataDir := storage.DefaultDataDir()
+		loaded, _, loadErr := settings.Load(dataDir)
+		if loadErr != nil {
+			log.Printf("xift ui: settings: %v (using defaults)", loadErr)
+		}
+		initialHotkey := loaded.Hotkey
+		adapter.SetInitialHotkey(initialHotkey)
+
 		st := adapter.Start(platform.Callbacks{
-			OnShowLauncher: func() {
-				supervisor.ShowLauncher()
-			},
-			OnShowExplorer: func() {
-				supervisor.ShowExplorer()
+			OnShowMain: func() {
+				supervisor.ShowMain()
 			},
 			OnQuit: func() {
 				daemonSupervisor.Quit()
@@ -131,6 +142,9 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 			OnWarningsChanged: func(warnings []string) {
 				supervisor.SetWarnings(warnings)
 			},
+			OnHotkeyChanged: func(acc string) {
+				supervisor.SetHotkey(acc)
+			},
 		})
 		if len(st.Warnings) > 0 {
 			supervisor.SetWarnings(st.Warnings)
@@ -140,12 +154,10 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 		}
 
 		switch strings.ToLower(strings.TrimSpace(startMode)) {
-		case "explorer":
-			supervisor.ShowExplorer()
 		case "tray", "hidden":
 			// Stay resident in the tray with zero GPU initialization.
 		default:
-			supervisor.ShowLauncher()
+			supervisor.ShowMain()
 		}
 	})
 
@@ -183,6 +195,17 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 		},
 	})
 
+	// The worker owns the settings page but not the OS binding: it loads the
+	// persisted value and asks the tray host to rebind.
+	settingsDir := storage.DefaultDataDir()
+	app.LoadSettings(settingsDir, desktop.NewFileSettingsStore(), nil)
+	app.SetHotkeyRequester(func(acc string) (string, error) {
+		// The tray host owns the OS bind; emit a request and let the host answer
+		// with a set-hotkey command. Validation already happened above.
+		emit(desktop.WorkerEvent{Evt: "set-hotkey-request", Hotkey: acc})
+		return acc, nil
+	})
+
 	mygo.App.OnQuit(func() {
 		app.Quit()
 		st := host.GPUStats()
@@ -216,10 +239,10 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 						if c.Query != "" {
 							app.SetQueryInput(c.Query)
 						}
-						if c.Mode == "explorer" {
-							app.ShowExplorer()
+						if c.Mode == "tray" {
+							app.Hide()
 						} else {
-							app.ShowLauncher()
+							app.ShowMain()
 						}
 					})
 				case "hide":

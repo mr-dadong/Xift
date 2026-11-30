@@ -107,7 +107,7 @@ func TestLifecycleReclaimAfter30SecondsAndRecreate(t *testing.T) {
 		},
 	})
 
-	lc.Show(ModeLauncher)
+	lc.Show(ModeMain)
 	if showCalls != 1 || recreateCnt != 1 || !lc.ContextAlive() {
 		t.Fatalf("expected initial show & create, got show=%d recreate=%d alive=%v", showCalls, recreateCnt, lc.ContextAlive())
 	}
@@ -128,8 +128,8 @@ func TestLifecycleReclaimAfter30SecondsAndRecreate(t *testing.T) {
 	}
 
 	// Showing again after reclaim must recreate the rendering context.
-	lc.Show(ModeExplorer)
-	if showCalls != 2 || recreateCnt != 2 || !lc.ContextAlive() || lc.ActiveMode() != ModeExplorer {
+	lc.Show(ModeMain)
+	if showCalls != 2 || recreateCnt != 2 || !lc.ContextAlive() || lc.ActiveMode() != ModeMain {
 		t.Fatalf("expected recreate on show after reclaim, got show=%d recreate=%d alive=%v mode=%v",
 			showCalls, recreateCnt, lc.ContextAlive(), lc.ActiveMode())
 	}
@@ -157,12 +157,12 @@ func TestLifecycleShowAt29SecondsCancelsOldTimerAndRestartsCountdown(t *testing.
 		},
 	})
 
-	lc.Show(ModeLauncher)
+	lc.Show(ModeMain)
 	lc.Hide()
 	clk.Advance(29 * time.Second)
 
 	// Re-show at 29s; context is still alive so no recreation.
-	lc.Show(ModeLauncher)
+	lc.Show(ModeMain)
 	if recreateCnt != 1 {
 		t.Fatalf("expected no recreation before 30s, got recreateCnt=%d", recreateCnt)
 	}
@@ -207,7 +207,7 @@ func TestLifecycleDuplicateHideIsIdempotent(t *testing.T) {
 		},
 	})
 
-	lc.Show(ModeExplorer)
+	lc.Show(ModeMain)
 	lc.Hide()
 	clk.Advance(15 * time.Second)
 
@@ -247,7 +247,7 @@ func TestLifecycleQuitWithPendingCallbackDestroysOnce(t *testing.T) {
 		},
 	})
 
-	lc.Show(ModeLauncher)
+	lc.Show(ModeMain)
 	lc.Hide()
 	clk.Advance(10 * time.Second)
 

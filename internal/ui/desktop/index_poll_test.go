@@ -199,7 +199,7 @@ func TestLauncherRendersIndexProgressInsteadOfRetry(t *testing.T) {
 	app := newIndexingApp(t, func(context.Context, string, []byte) ([]byte, error) {
 		return json.Marshal(ipc.IndexStatus{Scanning: true, IndexedNodes: 1234, CurrentVolume: `C:\`})
 	}, nil)
-	app.ShowLauncher()
+	app.ShowMain()
 	app.SetQueryInput("report")
 	waitForCondition(t, 2*time.Second, func() bool { return app.SearchSnapshot().Indexing })
 
@@ -240,7 +240,7 @@ func TestLauncherRendersIndexCompletionAndResults(t *testing.T) {
 		Dial:  func(context.Context) (SearchClient, error) { return client, nil },
 	})
 	t.Cleanup(func() { app.Quit() })
-	app.ShowLauncher()
+	app.ShowMain()
 	app.SetQueryInput("hit")
 	waitForCondition(t, 3*time.Second, func() bool {
 		snap := app.SearchSnapshot()
@@ -268,7 +268,7 @@ func TestLauncherRendersRetryWhenDaemonUnavailable(t *testing.T) {
 		},
 	})
 	t.Cleanup(func() { app.Quit() })
-	app.ShowLauncher()
+	app.ShowMain()
 	app.SetQueryInput("report")
 	waitForCondition(t, 2*time.Second, func() bool { return app.SearchSnapshot().Disconnected })
 

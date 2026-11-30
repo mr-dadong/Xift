@@ -10,20 +10,32 @@ import (
 const DefaultIdleReclaimDelay = 30 * time.Second
 
 // WindowMode identifies the currently active desktop search window form.
+//
+// The application has exactly one window form; the enum keeps a distinct zero
+// value so "no window shown" stays expressible.
 type WindowMode uint8
 
 const (
 	ModeNone WindowMode = iota
-	ModeLauncher
-	ModeExplorer
+	ModeMain
 )
+
+// ParseWindowMode maps a worker-protocol mode string to a WindowMode.
+// Legacy values ("launcher", "explorer") from an older host binary map to the
+// single main window rather than failing, so a mixed-version pair still shows UI.
+func ParseWindowMode(s string) WindowMode {
+	switch s {
+	case "main", "explorer", "launcher":
+		return ModeMain
+	default:
+		return ModeMain
+	}
+}
 
 func (m WindowMode) String() string {
 	switch m {
-	case ModeLauncher:
-		return "launcher"
-	case ModeExplorer:
-		return "explorer"
+	case ModeMain:
+		return "main"
 	default:
 		return "none"
 	}
