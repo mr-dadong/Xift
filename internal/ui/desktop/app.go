@@ -75,6 +75,7 @@ type App struct {
 	settingsSource   string
 	currentHotkey    string
 	settingsDir      string
+	themeMode        string // saved appearance: system, light or dark
 	settingsStore    SettingsStore
 	hotkeyBinder     HotkeyBinder
 	hotkeyRequester  SetHotkeyRequester
