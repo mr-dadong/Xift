@@ -213,6 +213,22 @@ func TestLauncherRendersIndexProgressInsteadOfRetry(t *testing.T) {
 	}
 }
 
+// TestLauncherShowsIndexProgressOnShowWithoutQuery verifies showing the window
+// is enough to surface first-scan progress; no search is required.
+func TestLauncherShowsIndexProgressOnShowWithoutQuery(t *testing.T) {
+	app := newIndexingApp(t, func(context.Context, string, []byte) ([]byte, error) {
+		return json.Marshal(ipc.IndexStatus{Scanning: true, IndexedNodes: 77, CurrentVolume: `D:\`})
+	}, nil)
+	app.ShowMain()
+	waitForCondition(t, 2*time.Second, func() bool { return app.SearchSnapshot().Indexing })
+
+	tester := ui.NewTester(app.renderView, 760, 480)
+	tester.Frame()
+	if !tester.HasText("正在建立索引 · 已索引 77 项") {
+		t.Fatalf("launcher texts = %v, want the indexing banner without a query", tester.Texts())
+	}
+}
+
 // TestLauncherRendersIndexCompletionAndResults verifies the progress banner
 // disappears and the replayed query's rows render once the scan finishes.
 func TestLauncherRendersIndexCompletionAndResults(t *testing.T) {
@@ -306,5 +322,96 @@ func TestSearchKeepsRetryWhenDaemonUnavailable(t *testing.T) {
 	}
 	if !snap.Disconnected || snap.Error == "" {
 		t.Fatalf("snapshot = %+v, want the retryable disconnected state", snap)
+	}
+}
+
+// TestRefreshIndexStatusWithoutQueryShowsProgress verifies the UI can expose
+// first-scan progress before any query is submitted.
+func TestRefreshIndexStatusWithoutQueryShowsProgress(t *testing.T) {
+	var queries atomic.Int32
+	base := &fakeSearchClient{
+		queryStartFn: func(context.Context, string, uint8, bool, byte) (*ipc.QueryResultMeta, error) {
+			queries.Add(1)
+			return &ipc.QueryResultMeta{SessionID: 1}, nil
+		},
+	}
+	client := &fakeIndexClient{fakeSearchClient: base}
+	client.adminFn = func(context.Context, string, []byte) ([]byte, error) {
+		return json.Marshal(ipc.IndexStatus{Scanning: true, IndexedNodes: 123, CurrentVolume: `C:\`})
+	}
+
+	ctrl := NewSearchController(SearchConfig{
+		Dial:              func(context.Context) (SearchClient, error) { return client, nil },
+		IndexPollInterval: 10 * time.Millisecond,
+	})
+	defer ctrl.Close()
+
+	ctrl.RefreshIndexStatus()
+	waitForCondition(t, 2*time.Second, func() bool {
+		snap := ctrl.Snapshot()
+		return snap.Indexing && snap.IndexedNodes == 123 && !snap.Disconnected
+	})
+	if got := queries.Load(); got != 0 {
+		t.Fatalf("query runs = %d, want no query required to show progress", got)
+	}
+}
+
+// TestRefreshIndexStatusKeepsSinglePoller verifies repeated refreshes (for
+// example every window show) never stack additional index pollers.
+func TestRefreshIndexStatusKeepsSinglePoller(t *testing.T) {
+	var calls atomic.Int32
+	client := &fakeIndexClient{fakeSearchClient: &fakeSearchClient{}}
+	client.adminFn = func(context.Context, string, []byte) ([]byte, error) {
+		calls.Add(1)
+		return json.Marshal(ipc.IndexStatus{Scanning: true, IndexedNodes: 1})
+	}
+
+	ctrl := NewSearchController(SearchConfig{
+		Dial:              func(context.Context) (SearchClient, error) { return client, nil },
+		IndexPollInterval: 50 * time.Millisecond,
+	})
+	defer ctrl.Close()
+
+	ctrl.RefreshIndexStatus()
+	waitForCondition(t, time.Second, func() bool { return calls.Load() >= 2 })
+
+	for i := 0; i < 5; i++ {
+		ctrl.RefreshIndexStatus()
+	}
+	time.Sleep(120 * time.Millisecond)
+	before := calls.Load()
+	time.Sleep(160 * time.Millisecond)
+	delta := calls.Load() - before
+	if delta > 6 {
+		t.Fatalf("index.status calls after repeated refresh = %d, want a single poller", delta)
+	}
+}
+
+// TestRefreshIndexStatusUnreachableDoesNotReportProgress verifies a refresh
+// against an unreachable daemon never fabricates indexing progress.
+func TestRefreshIndexStatusUnreachableDoesNotReportProgress(t *testing.T) {
+	ctrl := NewSearchController(SearchConfig{
+		Dial: func(context.Context) (SearchClient, error) {
+			return nil, errors.New("daemon unreachable")
+		},
+		IndexPollInterval: 10 * time.Millisecond,
+	})
+	defer ctrl.Close()
+
+	ctrl.SetQuery("report", 0, false)
+	waitForCondition(t, 2*time.Second, func() bool {
+		snap := ctrl.Snapshot()
+		return snap.Disconnected && snap.Error != ""
+	})
+
+	ctrl.RefreshIndexStatus()
+	time.Sleep(60 * time.Millisecond)
+
+	snap := ctrl.Snapshot()
+	if snap.Indexing || snap.IndexedNodes != 0 || snap.IndexDone {
+		t.Fatalf("snapshot = %+v, want no index progress for an unreachable daemon", snap)
+	}
+	if !snap.Disconnected || snap.Error == "" {
+		t.Fatalf("snapshot = %+v, want the existing retry state preserved", snap)
 	}
 }

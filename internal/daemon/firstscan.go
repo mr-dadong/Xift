@@ -53,12 +53,13 @@ func newFirstScan(cfg FirstScanConfig, store *storage.Engine, dataDir string) *f
 		store:      store,
 		markerPath: filepath.Join(dataDir, firstScanMarkerName),
 	}
-	if _, err := os.Stat(f.markerPath); err == nil {
-		f.done.Store(true)
-	} else if store != nil && store.LiveCount() > 0 {
-		f.done.Store(true)
-	}
 	if store != nil {
+		// A non-empty index is complete whether it came from a first scan or an
+		// explicit `xift index`; an empty one is never done, even if a stale
+		// completion marker survived.
+		if store.LiveCount() > 0 {
+			f.done.Store(true)
+		}
 		// Report the existing index size when no scan runs in this process.
 		f.indexedNodes.Store(store.LiveCount())
 	}
@@ -73,6 +74,9 @@ func newFirstScan(cfg FirstScanConfig, store *storage.Engine, dataDir string) *f
 }
 
 // shouldStart reports whether the current data directory still needs a first scan.
+// The index itself is the source of truth: an empty or missing index always
+// rebuilds, even when a stale completion marker survived. The marker is only
+// used to report "done" for an index that actually holds nodes.
 func (f *firstScan) shouldStart() bool {
 	if f == nil || !f.cfg.Enabled || f.store == nil || f.cfg.Provider == nil {
 		return false
@@ -80,9 +84,6 @@ func (f *firstScan) shouldStart() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.started {
-		return false
-	}
-	if _, err := os.Stat(f.markerPath); err == nil {
 		return false
 	}
 	return f.store.LiveCount() == 0

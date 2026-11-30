@@ -270,18 +270,23 @@ func TestFirstScanRunsInBackgroundAndServesQueries(t *testing.T) {
 	}
 }
 
-// TestFirstScanSkipsWhenMarkerOrIndexExists verifies the trigger requires an
-// empty index and the absence of the completion marker.
-func TestFirstScanSkipsWhenMarkerOrIndexExists(t *testing.T) {
-	t.Run("marker present", func(t *testing.T) {
+// TestFirstScanSkipsWhenIndexExists verifies the trigger never reruns a scan
+// when the index already holds nodes, with or without the completion marker.
+func TestFirstScanSkipsWhenIndexExists(t *testing.T) {
+	t.Run("non-empty index with marker", func(t *testing.T) {
 		dataDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dataDir, "first-scan.done"), []byte("done"), 0o600); err != nil {
+		seedDaemonTestIndex(t, dataDir, 2)
+		if err := os.WriteFile(filepath.Join(dataDir, firstScanMarkerName), []byte("done"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		store := openFirstScanStore(t, dataDir)
 		fs := newFirstScan(FirstScanConfig{Enabled: true, Provider: newFirstScanProvider()}, store, dataDir)
 		if fs.shouldStart() {
-			t.Fatal("first scan must not start when the completion marker exists")
+			t.Fatal("first scan must not start when the index already has nodes")
+		}
+		st := fs.IndexStatus()
+		if !st.Done || st.Scanning {
+			t.Fatalf("status = %+v, want an already-complete index", st)
 		}
 	})
 
@@ -314,6 +319,78 @@ func TestFirstScanSkipsWhenMarkerOrIndexExists(t *testing.T) {
 			t.Fatalf("disabled status = %+v, want idle", st)
 		}
 	})
+}
+
+// TestFirstScanRebuildsWhenMarkerPresentButIndexEmpty verifies the completion
+// marker never suppresses a rebuild when the index itself is empty or missing.
+func TestFirstScanRebuildsWhenMarkerPresentButIndexEmpty(t *testing.T) {
+	t.Run("empty index", func(t *testing.T) {
+		dataDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dataDir, firstScanMarkerName), []byte("done"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := openFirstScanStore(t, dataDir)
+		fs := newFirstScan(FirstScanConfig{Enabled: true, Provider: newFirstScanProvider()}, store, dataDir)
+		if !fs.shouldStart() {
+			t.Fatal("first scan must start when the index is empty even if the marker exists")
+		}
+		if st := fs.IndexStatus(); st.Done {
+			t.Fatalf("status before scan = %+v, want done=false for an empty index", st)
+		}
+	})
+
+	t.Run("index directory removed", func(t *testing.T) {
+		dataDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dataDir, firstScanMarkerName), []byte("done"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(dataDir, "index")); err != nil {
+			t.Fatal(err)
+		}
+		store := openFirstScanStore(t, dataDir)
+		fs := newFirstScan(FirstScanConfig{Enabled: true, Provider: newFirstScanProvider()}, store, dataDir)
+		if !fs.shouldStart() {
+			t.Fatal("first scan must start when the index directory is missing")
+		}
+	})
+}
+
+// TestFirstScanEmptyVolumesCompleteOnce verifies a successful scan of volumes
+// that yield no records marks this process done and writes the marker, while a
+// later start still treats the empty index as retryable.
+func TestFirstScanEmptyVolumesCompleteOnce(t *testing.T) {
+	dataDir := t.TempDir()
+	store := openFirstScanStore(t, dataDir)
+	vols := []provider.VolumeInfo{{VolID: 1, RootPath: `C:\`}}
+	fs := newFirstScan(FirstScanConfig{Enabled: true, Provider: newFirstScanProvider(), Volumes: vols}, store, dataDir)
+	if !fs.start(context.Background()) {
+		t.Fatal("first scan must start for an empty index")
+	}
+	defer fs.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for fs.IndexStatus().Scanning {
+		if time.Now().After(deadline) {
+			t.Fatal("scan did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	st := fs.IndexStatus()
+	if !st.Done || st.Scanning || st.IndexedNodes != 0 {
+		t.Fatalf("status = %+v, want done with zero nodes", st)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, firstScanMarkerName)); err != nil {
+		t.Fatalf("completion marker: %v", err)
+	}
+
+	// The marker alone must not make the empty index look complete next time.
+	fs2 := newFirstScan(FirstScanConfig{Enabled: true, Provider: newFirstScanProvider(), Volumes: vols}, store, dataDir)
+	if fs2.IndexStatus().Done {
+		t.Fatal("empty index must not report done just because the marker exists")
+	}
+	if !fs2.shouldStart() {
+		t.Fatal("empty index with a marker must stay retryable")
+	}
 }
 
 // TestFirstScanIsolatesVolumeFailure verifies one failed volume records
