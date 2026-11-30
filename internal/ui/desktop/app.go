@@ -79,6 +79,7 @@ type App struct {
 	settingsStore    SettingsStore
 	hotkeyBinder     HotkeyBinder
 	hotkeyRequester  SetHotkeyRequester
+	themeRequester   func(mode string)
 }
 
 // SettingsView describes the settings page state for rendering and testing.

@@ -34,6 +34,15 @@ func (f *fakeSettingsStore) Save(dir string, s settings.Settings) error {
 	return nil
 }
 
+func (f *fakeSettingsStore) Update(dir string, mutate func(*settings.Settings) error) error {
+	f.saveDirSeen = dir
+	s := f.loaded
+	if err := mutate(&s); err != nil {
+		return err
+	}
+	return f.Save(dir, s)
+}
+
 // fakeHotkeyBinder records bind attempts and can reject them.
 type fakeHotkeyBinder struct {
 	current string
