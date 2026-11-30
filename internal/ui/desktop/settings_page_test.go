@@ -3,8 +3,12 @@ package desktop
 import (
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/ui/settings"
+	"github.com/mr-dadong/Xift/internal/version"
 )
 
 // fakeSettingsStore is an in-memory SettingsStore for tests.
@@ -195,5 +199,394 @@ func TestToggleSettingsTogglesAndResetsStatus(t *testing.T) {
 	app.ToggleSettings()
 	if app.SettingsOpen() {
 		t.Fatal("settings did not close")
+	}
+}
+
+func TestSettingsSectionDefaultsToGeneralAndRoundTrips(t *testing.T) {
+	app := newTestAppForSettings(t)
+
+	if got := app.SettingsSection(); got != "general" {
+		t.Errorf("default section = %q, want general", got)
+	}
+
+	app.SetSettingsSection("about")
+	if got := app.SettingsSection(); got != "about" {
+		t.Errorf("section after set = %q, want about", got)
+	}
+}
+
+func TestToggleSettingsKeepsSectionAndTypedHotkey(t *testing.T) {
+	app := newTestAppForSettings(t)
+	store := &fakeSettingsStore{loaded: settings.Settings{Hotkey: settings.DefaultHotkey}, source: settings.SourceFile}
+	app.LoadSettings("C:/data", store, &fakeHotkeyBinder{})
+
+	app.SetSettingsSection("index")
+	app.ToggleSettings()
+	if got := app.SettingsSection(); got != "index" {
+		t.Errorf("opening the modal changed the section to %q", got)
+	}
+	app.mu.Lock()
+	app.settingsBuf = "Alt+K"
+	app.mu.Unlock()
+	app.ToggleSettings() // close
+
+	app.ToggleSettings() // reopen
+	if got := app.SettingsSection(); got != "index" {
+		t.Errorf("reopening the modal reset the section to %q, want index", got)
+	}
+	app.mu.Lock()
+	buf := app.settingsBuf
+	app.mu.Unlock()
+	if buf != "Alt+K" {
+		t.Errorf("typed hotkey lost across close/open: %q", buf)
+	}
+}
+
+func TestSettingsModalOverlaysSearchResults(t *testing.T) {
+	rows := []ipc.ViewportRow{
+		{NodeID: 1, Name: "报告_1.pdf", Path: `C:\docs\报告_1.pdf`},
+	}
+	app, _, _, _ := newTestAppWithRows(t, rows)
+	app.ShowMain()
+	app.SetQueryInput("报告")
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	waitForCondition(t, 2*time.Second, func() bool {
+		return len(app.SearchSnapshot().Rows) == 1
+	})
+	tt.Frame()
+
+	app.ToggleSettings()
+	tt.Frame()
+
+	if !tt.HasText("全局唤起快捷键") {
+		t.Fatalf("settings modal did not render the hotkey form, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("报告_1.pdf") {
+		t.Fatalf("settings modal replaced the search results instead of covering them, texts=%v", tt.Texts())
+	}
+}
+
+func TestSettingsEscapeClosesModalWithoutHidingWindow(t *testing.T) {
+	app, host, _, _ := newTestAppWithRows(t, nil)
+	app.ShowMain()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+
+	app.ToggleSettings()
+	tt.Frame()
+	if !app.SettingsOpen() {
+		t.Fatal("settings did not open")
+	}
+
+	hideBefore := host.hideCalls
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	if app.SettingsOpen() {
+		t.Error("Escape did not close the settings modal")
+	}
+	if host.hideCalls != hideBefore {
+		t.Errorf("Escape hid the window instead of only closing settings: hideCalls %d -> %d", hideBefore, host.hideCalls)
+	}
+	if app.ActiveMode() != ModeMain {
+		t.Errorf("window mode after Escape = %v, want ModeMain", app.ActiveMode())
+	}
+}
+
+func TestEscapeStillHidesWindowWhenSettingsClosed(t *testing.T) {
+	app, host, _, _ := newTestAppWithRows(t, nil)
+	app.ShowMain()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+
+	if app.SettingsOpen() {
+		t.Fatal("settings open before Escape")
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	if app.ActiveMode() != ModeNone {
+		t.Errorf("Escape with settings closed left mode = %v, want ModeNone", app.ActiveMode())
+	}
+	if host.hideCalls == 0 {
+		t.Error("Escape with settings closed did not hide the window")
+	}
+}
+
+func TestSettingsModalSuppressesBackgroundShortcuts(t *testing.T) {
+	rows := []ipc.ViewportRow{
+		{NodeID: 1, Name: "报告_1.pdf", Path: `C:\docs\报告_1.pdf`},
+		{NodeID: 2, Name: "报告_2.pdf", Path: `C:\docs\报告_2.pdf`},
+	}
+	app, _, _, _ := newTestAppWithRows(t, rows)
+	app.ShowMain()
+	app.SetQueryInput("报告")
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	waitForCondition(t, 2*time.Second, func() bool {
+		return len(app.SearchSnapshot().Rows) == 2
+	})
+	tt.Frame()
+
+	app.SelectRow(0)
+	tt.Frame()
+	previewBefore := app.PreviewOpen()
+	selectedBefore := app.SelectedIndex()
+
+	app.ToggleSettings()
+	tt.Frame()
+	for i := 0; i < 3; i++ {
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+
+	if got := app.SelectedIndex(); got != selectedBefore {
+		t.Errorf("background selection moved while settings showed: %d -> %d", selectedBefore, got)
+	}
+	if app.PreviewOpen() != previewBefore {
+		t.Errorf("Tab toggled the preview while settings showed")
+	}
+}
+
+func TestSettingsNavigationSwitchesSectionAndHighlights(t *testing.T) {
+	app := newTestAppForSettings(t)
+	app.ShowMain()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	app.ToggleSettings()
+	tt.Frame()
+
+	for _, label := range []string{"通用", "索引", "关于"} {
+		if !tt.HasText(label) {
+			t.Fatalf("settings nav is missing %q, texts=%v", label, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("关于"); err != nil {
+		t.Fatalf("clicking the About item failed: %v", err)
+	}
+	tt.Frame()
+	if got := app.SettingsSection(); got != "about" {
+		t.Errorf("section = %q, want about", got)
+	}
+	if !app.SettingsOpen() {
+		t.Error("switching sections closed the modal")
+	}
+	if !tt.HasText("构建时间") {
+		t.Errorf("About detail did not render, texts=%v", tt.Texts())
+	}
+	if tt.HasText("全局唤起快捷键") {
+		t.Error("general form still rendered while the About section was active")
+	}
+}
+
+func TestSettingsKeepsTypedHotkeyAcrossSectionSwitches(t *testing.T) {
+	app := newTestAppForSettings(t)
+	app.ShowMain()
+	app.ToggleSettings()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	tt.Frame()
+
+	app.mu.Lock()
+	app.settingsBuf = "Alt+K"
+	app.mu.Unlock()
+	tt.Frame()
+
+	if err := tt.Click("关于"); err != nil {
+		t.Fatalf("clicking About: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("通用"); err != nil {
+		t.Fatalf("clicking General: %v", err)
+	}
+	tt.Frame()
+
+	app.mu.Lock()
+	buf := app.settingsBuf
+	app.mu.Unlock()
+	if buf != "Alt+K" {
+		t.Errorf("typed hotkey lost across section switches: %q", buf)
+	}
+	if !tt.HasText("全局唤起快捷键") {
+		t.Error("general form did not come back")
+	}
+}
+
+func TestSettingsAboutSectionShowsBuildIdentity(t *testing.T) {
+	oldV, oldC, oldD := version.Version, version.Commit, version.BuildDate
+	version.Version, version.Commit, version.BuildDate = "0.2.0", "569a034", "2026-11-30T06:26:47Z"
+	t.Cleanup(func() { version.Version, version.Commit, version.BuildDate = oldV, oldC, oldD })
+
+	app := newTestAppForSettings(t)
+	app.ShowMain()
+	app.ToggleSettings()
+	app.SetSettingsSection("about")
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	tt.Frame()
+
+	for _, want := range []string{"Xift", "0.2.0", "569a034", "2026-11-30T06:26:47Z"} {
+		if !tt.HasText(want) {
+			t.Errorf("About section is missing %q, texts=%v", want, tt.Texts())
+		}
+	}
+}
+
+func TestSettingsIndexSectionShowsReadOnlyDiagnostics(t *testing.T) {
+	app := newTestAppForSettings(t)
+	app.ShowMain()
+	app.ToggleSettings()
+	app.SetSettingsSection("index")
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("数据目录") {
+		t.Errorf("index section is missing the data directory row, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("索引状态") {
+		t.Errorf("index section is missing the index state row")
+	}
+	// 未连接/无命中时必须是明确的「暂无」，不能是伪造数字。
+	if !tt.HasText("暂无") {
+		t.Errorf("index section did not show an explicit empty state, texts=%v", tt.Texts())
+	}
+	// 只读：不该出现任何写操作文案。
+	for _, forbidden := range []string{"保存", "恢复默认"} {
+		if tt.HasText(forbidden) {
+			t.Errorf("index section offered the write action %q", forbidden)
+		}
+	}
+}
+
+func TestSettingsIndexSectionNeverInventsNumbers(t *testing.T) {
+	app := newTestAppForSettings(t)
+	app.ShowMain()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	app.ToggleSettings()
+	app.SetSettingsSection("index")
+	tt.Frame()
+	tt.Frame()
+
+	// 没有连接任何 Daemon：已索引与命中统计都必须明确为空。
+	if tt.HasText("12,000") || tt.HasText("12000") {
+		t.Fatalf("index section invented an index size, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("未连接") && !tt.HasText("已完成") {
+		t.Errorf("index state is neither connected nor explicitly disconnected, texts=%v", tt.Texts())
+	}
+}
+
+func TestSettingsIndexSectionReportsDisconnectedWhenNoDaemon(t *testing.T) {
+	app := newTestAppForSettings(t)
+	app.ShowMain()
+	app.ToggleSettings()
+	app.SetSettingsSection("index")
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	tt.Frame()
+
+	snap := app.SearchSnapshot()
+	if !snap.Disconnected && snap.IndexDone {
+		t.Skip("a daemon is reachable in this environment")
+	}
+	if !tt.HasText("未连接") {
+		t.Fatalf("index state did not report the missing daemon, texts=%v", tt.Texts())
+	}
+}
+
+func TestSettingsButtonOpensAndBackdropCloses(t *testing.T) {
+	app, _, _, _ := newTestAppWithRows(t, nil)
+	app.ShowMain()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("clicking the settings button: %v", err)
+	}
+	tt.Frame()
+	if !app.SettingsOpen() {
+		t.Fatalf("settings did not open from the toolbar button")
+	}
+	if !tt.HasText("全局唤起快捷键") {
+		t.Fatalf("settings modal content missing after opening, texts=%v", tt.Texts())
+	}
+
+	// 点击遮罩角落关闭。
+	tt.ClickAt(4, 4)
+	tt.Frame()
+	if app.SettingsOpen() {
+		t.Error("clicking the backdrop did not close the settings modal")
+	}
+	if app.ActiveMode() != ModeMain {
+		t.Errorf("closing the modal changed the window mode to %v", app.ActiveMode())
+	}
+}
+
+func TestSettingsReopenShowsLastSection(t *testing.T) {
+	app, _, _, _ := newTestAppWithRows(t, nil)
+	app.ShowMain()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("opening settings: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("索引"); err != nil {
+		t.Fatalf("clicking Index: %v", err)
+	}
+	tt.Frame()
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.SettingsOpen() {
+		t.Fatal("Escape did not close settings")
+	}
+
+	if err := tt.Click("设置"); err != nil {
+		t.Fatalf("reopening settings: %v", err)
+	}
+	tt.Frame()
+	if got := app.SettingsSection(); got != "index" {
+		t.Errorf("reopened on section %q, want index", got)
+	}
+	if !tt.HasText("数据目录") {
+		t.Errorf("reopened modal did not show the Index detail, texts=%v", tt.Texts())
+	}
+}
+
+func TestSettingsModalGeometryCentersPanelOverBackdrop(t *testing.T) {
+	app := newTestAppForSettings(t)
+	app.ShowMain()
+	app.ToggleSettings()
+
+	const w, h = 1120, 720
+	tt := ui.NewTester(app.renderView, w, h)
+	tt.Frame()
+	tt.Frame()
+
+	// 「通用」只在模态框左栏出现，用它定位面板。
+	nav, ok := tt.Find("通用")
+	if !ok {
+		t.Fatalf("settings navigation not found, texts=%v", tt.Texts())
+	}
+	// 面板宽 660、居中：左栏文字起点应在窗口左侧 1/4 到 1/2 之间，
+	// 远离两端；贴边或跑到右下角都说明面板没有居中。
+	if nav.X < w*0.18 || nav.X > w*0.50 {
+		t.Errorf("settings navigation is not inside a centered panel: x=%.1f (want %.0f..%.0f) in %d", nav.X, w*0.18, w*0.50, w)
+	}
+	if nav.Y < h*0.10 || nav.Y > h*0.60 {
+		t.Errorf("settings navigation is not vertically inside the panel: y=%.1f in %d", nav.Y, h)
+	}
+
+	app.ToggleSettings()
+	tt.Frame()
+	if _, ok := tt.Find("通用"); ok {
+		t.Error("settings navigation still present after closing the modal")
 	}
 }
