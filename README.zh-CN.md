@@ -245,6 +245,8 @@ flowchart LR
 
 > **从 v0.1.0 升级**：`xift-daemon` 与 `xift-ui` 独立可执行文件已不再提供，请改用 `xift daemon` 与 `xift ui`（不保留过渡别名）。
 
+零参启动已开箱即用：托盘宿主会收养已运行的 daemon，若端点空闲则自动拉起 `xift daemon`；全新数据目录会在后台建立首份索引。`xift status --daemon` 可查看进度（`scanning`、`indexed_nodes`、`current_volume`），首扫期间检索照常应答、命中随扫描增长。
+
 查看当前构建版本（无需索引或运行中的 daemon）：
 
 ```bash
@@ -275,17 +277,19 @@ go install github.com/mr-dadong/Xift/cmd/xift@latest
 ## 🚀 快速上手
 
 ```bash
-# 1. 建立只读本地索引（默认开启剪枝）
-xift index ~
+# 1. 桌面 UI：双击可执行文件，或零参数启动。
+#    首次运行由托盘宿主拉起 daemon 并在后台建立索引。
+xift                    # 托盘宿主 + 全局热键 + 托管 daemon
 
-# 2. 搜索
+# 2. 搜索（首扫进行中结果会随扫描逐步增多）
 xift report 2026 ext:pdf,docx !draft
 
-# 3. 查看索引统计与推荐存储档位
+# 3. 查看索引统计、推荐存储档位与首扫进度
 xift status
+xift status --daemon    # 含 scanning/done、indexed_nodes、current_volume
 
-# 4. 桌面 UI：双击可执行文件，或零参数启动
-xift                    # 托盘宿主 + 全局热键
+# 4. 仍保留纯 CLI 建索引（daemon 运行期间请勿执行）
+xift index ~
 xift ""                 # 逃生口：显式执行一次空查询检索
 ```
 
@@ -410,14 +414,17 @@ res, err := client.SearchFiles(ctx, sdk.SearchFilesRequest{
 
 ### 🖥️ 桌面 UI（`xift ui`）
 
-先启动本地只读守护进程，再以普通用户权限启动原生 GPU 桌面 UI —— 双击可执行文件（零参数）或显式指定角色：
+双击可执行文件（零参数）或以显式角色启动即可。托盘宿主现在负责本地 daemon 生命周期：先探测端点，已运行的 `xift daemon` 直接收养，否则自动拉起（默认数据目录，Windows 下无控制台窗口）。全新索引会在后台建立，首扫期间 Launcher 以「正在建立索引 · 已索引 N 项」替代连接错误横幅，完成后自动重放当前查询。终端启动保留控制台，双击启动隐藏残留控制台。
 
 ```bash
-# 1. 启动本地只读守护进程
-xift daemon             # 默认开启实时监听；--watch=false 使用静态索引
+# 1. 双击 xift 或零参数启动：托盘宿主 + Launcher + 托管 daemon + 后台首扫
+xift
 
-# 2. 启动桌面搜索 UI（Launcher 快搜窗 + Explorer 主窗 + 系统托盘）
-xift                    # 托盘宿主 + Launcher 快搜窗（等同双击）
+# 2. 可选：自行启动 daemon（托盘宿主会收养，不重复拉起）
+xift daemon             # 默认开启实时监听；--watch=false 使用静态索引
+                        # --first-scan=false 关闭自动首扫
+
+# 3. 桌面搜索 UI 角色
 xift ui                 # 显式角色，默认以 Launcher 快搜窗启动
 xift ui -mode explorer  # 以四列 Explorer 主窗启动
 xift ui -mode tray      # 仅驻留系统托盘，按需唤起

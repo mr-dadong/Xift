@@ -113,6 +113,7 @@ Daemon flags (after the daemon subcommand):
   --endpoint <addr>   Override the per-user IPC endpoint
   --l2                Enable the whitelisted L2 content index
   --watch             Deliver live kernel file events (default: true)
+  --first-scan        Build the initial index in the background when empty (default: true)
 
 Query DSL examples:
   xift report 2026 ext:pdf,docx !draft

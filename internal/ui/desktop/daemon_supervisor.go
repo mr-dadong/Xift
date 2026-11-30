@@ -308,13 +308,17 @@ func (p *execDaemonProcess) Kill() error {
 
 // NewSelfExecDaemonSpawner returns a DaemonSpawner that launches the current
 // xift executable in the `daemon` role with no console window.
-func NewSelfExecDaemonSpawner() DaemonSpawner {
+func NewSelfExecDaemonSpawner(endpoint string) DaemonSpawner {
 	return func() (DaemonProcess, error) {
 		exe, err := os.Executable()
 		if err != nil {
 			return nil, err
 		}
-		cmd := execCommand(exe, "daemon")
+		args := []string{"daemon"}
+		if endpoint != "" {
+			args = append(args, "-endpoint", endpoint)
+		}
+		cmd := execCommand(exe, args...)
 		configureChildProcess(cmd)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
