@@ -65,8 +65,10 @@ type App struct {
 	statusMsg            string
 	listState            ui.ListState
 
-	// Settings state: the settings page replaces the result list in place.
+	// Settings state: the settings modal covers the result list and stays on
+	// whichever section the user last looked at.
 	settingsOpen     bool
+	settingsSection  string
 	settingsBuf      string // Persistent pointer owned by the UI thread for the hotkey input
 	settingsStatus   string
 	settingsStatusOK bool
@@ -205,6 +207,44 @@ func (a *App) SettingsOpen() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.settingsOpen
+}
+
+// Settings section identifiers.
+const (
+	SettingsSectionGeneral = "general"
+	SettingsSectionIndex   = "index"
+	SettingsSectionAbout   = "about"
+)
+
+// SettingsSection reports which settings section the modal shows.
+func (a *App) SettingsSection() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.settingsSection == "" {
+		return SettingsSectionGeneral
+	}
+	return a.settingsSection
+}
+
+// SetSettingsSection switches the settings modal to another section.
+func (a *App) SetSettingsSection(id string) {
+	a.mu.Lock()
+	a.settingsSection = id
+	a.mu.Unlock()
+	if a.host != nil {
+		a.host.Invalidate()
+	}
+}
+
+// SettingsSectionForRender reads the current section on the UI thread, where
+// the render pass already holds the state it needs.
+func (a *App) SettingsSectionForRender() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.settingsSection == "" {
+		return SettingsSectionGeneral
+	}
+	return a.settingsSection
 }
 
 // SettingsView returns the settings page state for rendering and tests.
