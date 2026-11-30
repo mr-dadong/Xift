@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"testing"
+	"time"
 
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
@@ -39,11 +40,11 @@ func TestTraySupervisorHotkeySaveKeepsTheme(t *testing.T) {
 }
 
 func TestWorkerThemeEventIsForwardedToTheAppearanceSource(t *testing.T) {
-	var sources []string
+	sources := make(chan string, 4)
 	sup := NewTraySupervisor(TraySupervisorConfig{
 		IdleDelay: 24 * 3600 * 1e9,
 		Spawner:   func(mode WindowMode) (WorkerProcess, error) { return newFakeWorkerProc(7002), nil },
-		ThemeSink: func(mode string) { sources = append(sources, mode) },
+		ThemeSink: func(mode string) { sources <- mode },
 	})
 	t.Cleanup(sup.Quit)
 
@@ -58,8 +59,12 @@ func TestWorkerThemeEventIsForwardedToTheAppearanceSource(t *testing.T) {
 	sup.mu.Unlock()
 	h.proc.(*fakeWorkerProc).emitEvent(WorkerEvent{Evt: "theme", Theme: settings.ThemeDark})
 
-	waitForCondition(t, 2e9, func() bool { return len(sources) == 1 })
-	if sources[0] != settings.ThemeDark {
-		t.Errorf("theme sink received %q, want dark", sources[0])
+	select {
+	case got := <-sources:
+		if got != settings.ThemeDark {
+			t.Errorf("theme sink received %q, want dark", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("theme sink never received the worker's appearance")
 	}
 }
