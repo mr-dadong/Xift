@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -102,5 +103,157 @@ func TestPathIsInsideDir(t *testing.T) {
 	dir := t.TempDir()
 	if filepath.Dir(Path(dir)) != dir {
 		t.Errorf("Path(%q) = %q, want it inside %q", dir, Path(dir), dir)
+	}
+}
+
+func TestLoadMissingThemeDefaultsToSystem(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(Path(dir), []byte(`{"version": 1, "hotkey": "Alt+/"}`), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	got, source, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if source != SourceFile {
+		t.Fatalf("source = %v, want SourceFile", source)
+	}
+	if got.Theme != ThemeSystem {
+		t.Errorf("theme = %q, want %q", got.Theme, ThemeSystem)
+	}
+	if got.Hotkey != "Alt+/" {
+		t.Errorf("hotkey = %q, want Alt+/ unaffected", got.Hotkey)
+	}
+}
+
+func TestLoadUnknownThemeFallsBackToSystem(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(Path(dir), []byte(`{"version": 1, "hotkey": "Alt+/", "theme": "neon"}`), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	got, source, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if source != SourceFile {
+		t.Fatalf("source = %v, want SourceFile (unknown theme is not corruption)", source)
+	}
+	if got.Theme != ThemeSystem {
+		t.Errorf("theme = %q, want %q", got.Theme, ThemeSystem)
+	}
+	if got.Hotkey != "Alt+/" {
+		t.Errorf("hotkey = %q, want Alt+/ unaffected", got.Hotkey)
+	}
+}
+
+func TestLoadValidThemes(t *testing.T) {
+	for _, want := range []string{ThemeSystem, ThemeLight, ThemeDark} {
+		dir := t.TempDir()
+		body := []byte(`{"version": 1, "hotkey": "Alt+/", "theme": "` + want + `"}`)
+		if err := os.WriteFile(Path(dir), body, 0o644); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		got, _, err := Load(dir)
+		if err != nil {
+			t.Fatalf("Load(%q): %v", want, err)
+		}
+		if got.Theme != want {
+			t.Errorf("theme = %q, want %q", got.Theme, want)
+		}
+	}
+}
+
+func TestSaveLoadRoundTripTheme(t *testing.T) {
+	dir := t.TempDir()
+	want := Settings{Hotkey: "Alt+/", Theme: ThemeDark}
+	if err := Save(dir, want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, _, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Theme != want.Theme {
+		t.Errorf("theme = %q, want %q", got.Theme, want.Theme)
+	}
+	if got.Hotkey != want.Hotkey {
+		t.Errorf("hotkey = %q, want %q", got.Hotkey, want.Hotkey)
+	}
+}
+
+func TestUpdatePreservesOtherFields(t *testing.T) {
+	dir := t.TempDir()
+	if err := Save(dir, Settings{Hotkey: "Alt+/", Theme: ThemeDark}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	if err := Update(dir, func(s *Settings) error { s.Theme = ThemeLight; return nil }); err != nil {
+		t.Fatalf("Update theme: %v", err)
+	}
+	got, _, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Theme != ThemeLight {
+		t.Errorf("theme = %q, want light", got.Theme)
+	}
+	if got.Hotkey != "Alt+/" {
+		t.Errorf("hotkey = %q, want Alt+/ preserved", got.Hotkey)
+	}
+
+	if err := Update(dir, func(s *Settings) error { s.Hotkey = "Ctrl+Alt+K"; return nil }); err != nil {
+		t.Fatalf("Update hotkey: %v", err)
+	}
+	got, _, err = Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Hotkey != "Ctrl+Alt+K" {
+		t.Errorf("hotkey = %q, want Ctrl+Alt+K", got.Hotkey)
+	}
+	if got.Theme != ThemeLight {
+		t.Errorf("theme = %q, want light preserved after hotkey write", got.Theme)
+	}
+}
+
+func TestUpdateMutateErrorLeavesFileUntouched(t *testing.T) {
+	dir := t.TempDir()
+	if err := Save(dir, Settings{Hotkey: "Alt+/", Theme: ThemeDark}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	sentinel := errors.New("mutate refused")
+	err := Update(dir, func(s *Settings) error {
+		s.Theme = ThemeLight
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Update error = %v, want sentinel", err)
+	}
+	got, _, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Theme != ThemeDark {
+		t.Errorf("theme = %q, want dark unchanged", got.Theme)
+	}
+}
+
+func TestUpdateOnCorruptFileUsesDefaultsAndRewrites(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(Path(dir), []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	if err := Update(dir, func(s *Settings) error { s.Theme = ThemeDark; return nil }); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, source, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if source != SourceFile {
+		t.Fatalf("source = %v, want SourceFile after rewrite", source)
+	}
+	if got.Theme != ThemeDark || got.Hotkey != DefaultHotkey {
+		t.Errorf("got %+v, want dark theme and default hotkey", got)
 	}
 }
