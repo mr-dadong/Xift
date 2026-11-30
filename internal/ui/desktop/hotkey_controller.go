@@ -22,6 +22,9 @@ func defaultHotkey() string { return settings.DefaultHotkey }
 type SettingsStore interface {
 	Load(dir string) (settings.Settings, settings.Source, error)
 	Save(dir string, s settings.Settings) error
+	// Update loads, mutates and saves, so a writer that owns one field cannot
+	// reset the fields another process owns.
+	Update(dir string, mutate func(*settings.Settings) error) error
 }
 
 // saveHotkeyFromSettings validates the typed combination and applies it.
@@ -76,7 +79,10 @@ func (a *App) applyHotkeySetting(raw string) {
 	a.mu.Unlock()
 
 	if store != nil && dir != "" {
-		if err := store.Save(dir, settings.Settings{Hotkey: acc}); err != nil {
+		if err := store.Update(dir, func(cur *settings.Settings) error {
+			cur.Hotkey = acc
+			return nil
+		}); err != nil {
 			// The binding works for this session even though it could not persist.
 			a.SetSettingsStatus("已生效，但保存到磁盘失败："+err.Error(), false)
 			return
@@ -142,6 +148,7 @@ func (a *App) LoadSettings(dir string, store SettingsStore, binder HotkeyBinder)
 	a.currentHotkey = acc
 	a.settingsBuf = acc
 	a.settingsSource = source.String()
+	a.themeMode = settings.NormalizeTheme(loaded.Theme)
 	a.mu.Unlock()
 
 	// Binding happens in the tray host process, which owns the OS shortcut.

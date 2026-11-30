@@ -59,7 +59,11 @@ func windowOptionsForMode(_ WindowMode, view func(c *ui.Context)) mygo.WindowOpt
 		Height:    720,
 		MinWidth:  720,
 		MinHeight: 460,
-		Content:   ui.View(view),
+		// The window fills this color until the first frame paints, so a light
+		// desktop never sees a dark flash; it follows the appearance like the
+		// palette's window faces.
+		BackgroundColor: "light-dark(#f6f7f9, #16181d)",
+		Content:         ui.View(view),
 	}
 }
 

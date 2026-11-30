@@ -75,9 +75,11 @@ type App struct {
 	settingsSource   string
 	currentHotkey    string
 	settingsDir      string
+	themeMode        string // saved appearance: system, light or dark
 	settingsStore    SettingsStore
 	hotkeyBinder     HotkeyBinder
 	hotkeyRequester  SetHotkeyRequester
+	themeRequester   func(mode string)
 }
 
 // SettingsView describes the settings page state for rendering and testing.

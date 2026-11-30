@@ -52,9 +52,27 @@ func (s Source) String() string {
 	}
 }
 
+// Appearance theme values persisted in Settings.Theme.
+const (
+	ThemeSystem = "system"
+	ThemeLight  = "light"
+	ThemeDark   = "dark"
+)
+
+// NormalizeTheme maps any value to a supported theme, defaulting to system.
+func NormalizeTheme(theme string) string {
+	switch theme {
+	case ThemeLight, ThemeDark:
+		return theme
+	default:
+		return ThemeSystem
+	}
+}
+
 // Settings holds the persisted user preferences.
 type Settings struct {
 	Hotkey string `json:"hotkey"`
+	Theme  string `json:"theme"`
 }
 
 // withDefaults fills empty fields so callers always get a usable value.
@@ -62,6 +80,7 @@ func (s Settings) withDefaults() Settings {
 	if strings.TrimSpace(s.Hotkey) == "" {
 		s.Hotkey = DefaultHotkey
 	}
+	s.Theme = NormalizeTheme(s.Theme)
 	return s
 }
 
@@ -69,6 +88,7 @@ func (s Settings) withDefaults() Settings {
 type file struct {
 	Version int    `json:"version"`
 	Hotkey  string `json:"hotkey"`
+	Theme   string `json:"theme,omitempty"`
 }
 
 // Path returns the settings file path inside dir.
@@ -100,7 +120,7 @@ func Load(dir string) (Settings, Source, error) {
 		return Settings{}.withDefaults(), SourceCorrupt,
 			errors.New("settings: unsupported schema version")
 	}
-	return Settings{Hotkey: f.Hotkey}.withDefaults(), SourceFile, nil
+	return Settings{Hotkey: f.Hotkey, Theme: f.Theme}.withDefaults(), SourceFile, nil
 }
 
 // Save writes s to dir atomically. The caller keeps using the in-memory value
@@ -108,10 +128,24 @@ func Load(dir string) (Settings, Source, error) {
 // the current session.
 func Save(dir string, s Settings) error {
 	s = s.withDefaults()
-	data, err := json.MarshalIndent(file{Version: schemaVersion, Hotkey: s.Hotkey}, "", "  ")
+	data, err := json.MarshalIndent(file{Version: schemaVersion, Hotkey: s.Hotkey, Theme: s.Theme}, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
 	return fsatomic.WriteFileSync(Path(dir), data, 0o644)
+}
+
+// Update applies mutate to the settings on disk and saves the result, so a
+// writer that owns one field cannot reset the others.
+func Update(dir string, mutate func(*Settings) error) error {
+	s, _, err := Load(dir)
+	if err != nil {
+		// A corrupt file falls back to defaults; the save below replaces it.
+		s = Settings{}.withDefaults()
+	}
+	if err := mutate(&s); err != nil {
+		return err
+	}
+	return Save(dir, s)
 }
