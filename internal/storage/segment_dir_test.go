@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 )
@@ -195,8 +194,13 @@ func TestIncrementalParentResolution(t *testing.T) {
 		t.Fatalf("other-vol.txt parent = %d, want vol2 root %d", other.ParentIdx, vol2Root)
 	}
 
+	// An unknown parent is skipped rather than poisoning the WAL: out-of-order
+	// watch events are expected while a full scan is still building the index.
 	err = eng.ApplyBatch([]Mutation{{Op: OpCreate, VolID: 1, NodeKey: 5, ParentKey: 999, Name: "orphan.txt"}})
-	if !errors.Is(err, ErrParentNotFound) {
-		t.Fatalf("unknown parent err = %v, want ErrParentNotFound", err)
+	if err != nil {
+		t.Fatalf("unknown parent err = %v, want the mutation to be skipped", err)
+	}
+	if _, ok := eng.findLiveByKeyLocked(1, 5); ok {
+		t.Fatal("orphan.txt must not be indexed under an unknown parent")
 	}
 }
