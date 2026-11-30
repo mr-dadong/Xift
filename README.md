@@ -420,13 +420,13 @@ connection; `Status` and other stateless calls stay parallel.
 Double-click the executable (no arguments) or use the explicit role. The tray host
 now owns the local daemon lifecycle: it adopts an already-running `xift daemon` or
 starts one itself (default data directory, no console window on Windows). A fresh
-index is built in the background, and Launcher shows `building index · N items`
+index is built in the background, and the window shows `building index · N items`
 instead of a connection error while that scan runs. Terminal launches keep their
 console; double-click launches hide the leftover one.
 
 ```bash
 # 1. Double-click xift, or run it with no arguments:
-#    tray host + Launcher + managed daemon + first index in the background
+#    tray host + main window + managed daemon + first index in the background
 xift
 
 # 2. Optional: run the daemon yourself (the tray host adopts it)
@@ -434,15 +434,17 @@ xift daemon             # live watch on by default; --watch=false for a static i
                         # --first-scan=false disables the automatic first index
 
 # 3. Desktop search UI roles
-xift ui                 # explicit role, starts in Launcher mode
-xift ui -mode explorer  # starts in multi-column Explorer mode
+xift ui                 # explicit role, opens the main window
+xift ui -mode tray      # stay resident in the tray, no window
 xift ui -mode tray      # starts resident in the system tray
 ```
 
 | Binding | Action |
 | :--- | :--- |
-| `Alt+Space` | Global shortcut to focus/open **Launcher** quick-search panel |
-| `Ctrl+Alt+Space` | Global shortcut to focus/open **Explorer** multi-column window |
+| `Ctrl+Alt+Space` | Global shortcut to focus/open the main window (configurable in Settings) |
+
+The shortcut is stored in `settings.json` in the data directory and can be changed
+from the in-window Settings button; a change takes effect immediately.
 | `↑` / `↓` | Move selection within retained search results |
 | `Enter` | Open selected file with default OS application (also records Frecency) |
 | `Ctrl+Enter` | Reveal selected file in OS file manager (also records Frecency) |
@@ -494,7 +496,7 @@ xift --daemon ext:go --limit 50                      # query the running daemon 
 | :--- | :--- | :-: |
 | **0 · Spike** | MyGo `ui.List` 3M-row stress demo · Pure Go MFT scan + two-pass pruning | ✅ |
 | **1 · Tier 1 engine** | Columnar storage + `mmap` + MemTable + WAL · 3-level pruner · 3 OS providers · 150 ms batcher · query DSL · CLI | ✅ |
-| **2 · Native UI** | Secure IPC & viewport RPC · Launcher + Explorer windows · Fuzzy / Pinyin / Frecency · icon atlas · native context menu & drag-out · previews | ✅ |
+| **2 · Native UI** | Secure IPC & viewport RPC · single main window · Fuzzy / Pinyin / Frecency · icon atlas · native context menu & drag-out · previews | ✅ |
 | **3 · 100M+ & ecosystem** | Tier 2 LSM + Trigram + fixed-budget LRU · full-text for whitelisted dirs · offline volume snapshots · MCP server | 🔭 |
 
 ---

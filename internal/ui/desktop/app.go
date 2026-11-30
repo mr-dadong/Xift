@@ -34,7 +34,7 @@ type AppConfig struct {
 }
 
 // App coordinates the single shared SearchController, Lifecycle state machine,
-// icon Atlas, non-blocking Preview manager, and the Launcher / Explorer MyGo views.
+// icon Atlas, non-blocking Preview manager, and the single main-window view.
 type App struct {
 	host           WindowHost
 	opener         FileOpener
@@ -64,9 +64,30 @@ type App struct {
 	shortcutWarnings     []string
 	statusMsg            string
 	listState            ui.ListState
+
+	// Settings state: the settings page replaces the result list in place.
+	settingsOpen     bool
+	settingsBuf      string // Persistent pointer owned by the UI thread for the hotkey input
+	settingsStatus   string
+	settingsStatusOK bool
+	settingsSource   string
+	currentHotkey    string
+	settingsDir      string
+	settingsStore    SettingsStore
+	hotkeyBinder     HotkeyBinder
+	hotkeyRequester  SetHotkeyRequester
 }
 
-// NewApp constructs the dual-mode desktop application controller.
+// SettingsView describes the settings page state for rendering and testing.
+type SettingsView struct {
+	Open     bool
+	Hotkey   string
+	Status   string
+	StatusOK bool
+	Source   string
+}
+
+// NewApp constructs the single-window desktop application controller.
 func NewApp(cfg AppConfig) *App {
 	a := &App{
 		host:           cfg.Host,
@@ -154,19 +175,60 @@ func NewApp(cfg AppConfig) *App {
 	return a
 }
 
-// ShowLauncher displays or focuses the Launcher quick-search panel.
-func (a *App) ShowLauncher() {
-	a.lifecycle.Show(ModeLauncher)
+// ShowMain displays or focuses the single main window while preserving query state.
+func (a *App) ShowMain() {
+	a.lifecycle.Show(ModeMain)
 }
 
-// ShowExplorer displays or focuses the Explorer multi-column window while preserving query state.
-func (a *App) ShowExplorer() {
-	a.lifecycle.Show(ModeExplorer)
+// ToggleSettings opens or closes the settings page.
+func (a *App) ToggleSettings() {
+	a.mu.Lock()
+	a.settingsOpen = !a.settingsOpen
+	a.settingsStatus = ""
+	a.settingsStatusOK = false
+	open := a.settingsOpen
+	buf := a.settingsBuf
+	a.mu.Unlock()
+
+	if open && buf == "" {
+		a.mu.Lock()
+		a.settingsBuf = a.currentHotkey
+		a.mu.Unlock()
+	}
+	if a.host != nil {
+		a.host.Invalidate()
+	}
 }
 
-// SwitchMode switches between Launcher and Explorer while preserving query text and selection.
-func (a *App) SwitchMode(mode WindowMode) {
-	a.lifecycle.Show(mode)
+// SettingsOpen reports whether the settings page is showing.
+func (a *App) SettingsOpen() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.settingsOpen
+}
+
+// SettingsView returns the settings page state for rendering and tests.
+func (a *App) SettingsView() SettingsView {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return SettingsView{
+		Open:     a.settingsOpen,
+		Hotkey:   a.currentHotkey,
+		Status:   a.settingsStatus,
+		StatusOK: a.settingsStatusOK,
+		Source:   a.settingsSource,
+	}
+}
+
+// SetSettingsStatus records the inline result shown on the settings page.
+func (a *App) SetSettingsStatus(msg string, ok bool) {
+	a.mu.Lock()
+	a.settingsStatus = msg
+	a.settingsStatusOK = ok
+	a.mu.Unlock()
+	if a.host != nil {
+		a.host.Invalidate()
+	}
 }
 
 // Hide hides the active window and starts the 30-second idle reclamation timer.
@@ -556,12 +618,7 @@ func (a *App) EnsureViewportLoaded(snap SearchSnapshot, firstVis, lastVis int) {
 }
 
 func (a *App) renderView(c *ui.Context) {
-	mode := a.lifecycle.ActiveMode()
-	if mode == ModeExplorer {
-		a.renderExplorer(c)
-		return
-	}
-	a.renderLauncher(c)
+	a.renderMainWindow(c)
 }
 
 func (a *App) registerCommonShortcuts(c *ui.Context) {

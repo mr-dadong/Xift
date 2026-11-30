@@ -87,7 +87,7 @@ func (f *fakeShellBackend) ShowItemInFolder(absPath string) error {
 
 func TestPlatformHotkeyRejectionReportsSpecificBindingAndKeepsTray(t *testing.T) {
 	sc := newFakeShortcutBackend()
-	sc.rejectAcc[DefaultLauncherShortcut] = errors.New("hotkey already registered by another app")
+	sc.rejectAcc[DefaultHotkey] = errors.New("hotkey already registered by another app")
 	tray := &fakeTrayBackend{}
 	shell := &fakeShellBackend{}
 
@@ -95,23 +95,26 @@ func TestPlatformHotkeyRejectionReportsSpecificBindingAndKeepsTray(t *testing.T)
 	defer adapter.Close()
 
 	res := adapter.Start(Callbacks{
-		OnShowLauncher: func() {},
-		OnShowExplorer: func() {},
-		OnQuit:         func() {},
+		OnShowMain: func() {},
+		OnQuit:     func() {},
 	})
 
-	if res.LauncherBound {
-		t.Fatalf("must not claim Launcher hotkey succeeded when OS rejected it")
-	}
-	if !res.ExplorerBound {
-		t.Fatalf("expected Explorer hotkey to remain bound")
+	if res.HotkeyBound {
+		t.Fatalf("must not claim the hotkey succeeded when the OS rejected it")
 	}
 	if !res.TrayAvailable || tray.created != 1 {
 		t.Fatalf("expected tray to remain available for window fallback, res=%+v", res)
 	}
-	joined := strings.Join(res.Warnings, "; ")
-	if !strings.Contains(joined, DefaultLauncherShortcut) {
-		t.Fatalf("expected warning to name rejected binding %q, got %q", DefaultLauncherShortcut, joined)
+	// Hotkey conflicts belong to the settings page, not the search banner: the
+	// warning must be reachable but must not join Status.Warnings.
+	warn := adapter.HotkeyWarning()
+	if !strings.Contains(warn, DefaultHotkey) {
+		t.Fatalf("expected hotkey warning to name rejected binding %q, got %q", DefaultHotkey, warn)
+	}
+	for _, w := range res.Warnings {
+		if strings.Contains(w, DefaultHotkey) {
+			t.Fatalf("hotkey conflict leaked into the search banner: %q", w)
+		}
 	}
 }
 
@@ -120,43 +123,36 @@ func TestPlatformWaylandPortalDeclineUpdatesBindingStatus(t *testing.T) {
 	tray := &fakeTrayBackend{}
 	shell := &fakeShellBackend{}
 
-	var (
-		mu       sync.Mutex
-		warnings []string
-	)
+	var mu sync.Mutex
 	adapter := NewAdapterWithBackends(sc, tray, shell)
 	defer adapter.Close()
 
 	res := adapter.Start(Callbacks{
-		OnShowLauncher: func() {},
-		OnShowExplorer: func() {},
-		OnQuit:         func() {},
+		OnShowMain: func() {},
+		OnQuit:     func() {},
 		OnWarningsChanged: func(w []string) {
 			mu.Lock()
-			warnings = append([]string(nil), w...)
-			mu.Unlock()
+			defer mu.Unlock()
 		},
 	})
-	if !res.LauncherBound {
+	if !res.HotkeyBound {
 		t.Fatalf("expected initial portal request accepted before user answer")
 	}
 
 	// Simulate Wayland GlobalShortcuts portal user declining Alt+Space (OnKeys("")).
-	hook := sc.onKeysHooks[DefaultLauncherShortcut]
+	hook := sc.onKeysHooks[DefaultHotkey]
 	if hook == nil {
 		t.Fatalf("expected OnKeys callback registered for Wayland portal support")
 	}
 	hook("")
 
 	st := adapter.Status()
-	if st.LauncherBound {
+	if st.HotkeyBound {
 		t.Fatalf("portal decline must clear LauncherBound")
 	}
-	mu.Lock()
-	gotWarnings := strings.Join(warnings, "; ")
-	mu.Unlock()
-	if !strings.Contains(gotWarnings, DefaultLauncherShortcut) {
-		t.Fatalf("expected warning naming declined shortcut %q, got %q", DefaultLauncherShortcut, gotWarnings)
+	warn := adapter.HotkeyWarning()
+	if !strings.Contains(warn, DefaultHotkey) {
+		t.Fatalf("expected hotkey warning naming declined shortcut %q, got %q", DefaultHotkey, warn)
 	}
 }
 
@@ -169,16 +165,15 @@ func TestPlatformTrayFallbackDoesNotCrashAndReportsWarning(t *testing.T) {
 	defer adapter.Close()
 
 	res := adapter.Start(Callbacks{
-		OnShowLauncher: func() {},
-		OnShowExplorer: func() {},
-		OnQuit:         func() {},
+		OnShowMain: func() {},
+		OnQuit:     func() {},
 	})
 
 	if res.TrayAvailable {
 		t.Fatalf("expected TrayAvailable=false when tray host fails")
 	}
-	if !res.LauncherBound || !res.ExplorerBound {
-		t.Fatalf("hotkeys should still work when tray falls back: %+v", res)
+	if !res.HotkeyBound {
+		t.Fatalf("hotkey should still work when tray falls back: %+v", res)
 	}
 	if len(res.Warnings) == 0 {
 		t.Fatalf("expected fallback warning when tray creation fails")

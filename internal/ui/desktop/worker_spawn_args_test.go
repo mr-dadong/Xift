@@ -23,11 +23,11 @@ func TestWorkerSpawnArgsIncludeUISubcommand(t *testing.T) {
 	}
 
 	spawner := NewSelfExecWorkerSpawner("pipe://test")
-	if _, err := spawner(ModeExplorer); err == nil {
+	if _, err := spawner(ModeMain); err == nil {
 		t.Fatal("expected spawn to fail for the stub binary")
 	}
 
-	want := []string{"ui", "-window-worker", "-mode", "explorer", "-endpoint", "pipe://test"}
+	want := []string{"ui", "-window-worker", "-mode", "main", "-endpoint", "pipe://test"}
 	if !reflect.DeepEqual(gotArgs, want) {
 		t.Fatalf("spawn args = %v, want %v", gotArgs, want)
 	}
@@ -46,11 +46,11 @@ func TestWorkerSpawnArgsWithoutEndpoint(t *testing.T) {
 	}
 
 	spawner := NewSelfExecWorkerSpawner("")
-	if _, err := spawner(ModeLauncher); err == nil {
+	if _, err := spawner(ModeMain); err == nil {
 		t.Fatal("expected spawn to fail for the stub binary")
 	}
 
-	want := []string{"ui", "-window-worker", "-mode", "launcher"}
+	want := []string{"ui", "-window-worker", "-mode", "main"}
 	if !reflect.DeepEqual(gotArgs, want) {
 		t.Fatalf("spawn args = %v, want %v", gotArgs, want)
 	}

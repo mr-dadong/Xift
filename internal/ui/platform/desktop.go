@@ -8,12 +8,13 @@ import (
 	"sync"
 )
 
-const (
-	// DefaultLauncherShortcut invokes the floating Launcher quick-search panel.
-	DefaultLauncherShortcut = "Alt+Space"
-	// DefaultExplorerShortcut invokes the full Explorer multi-column window.
-	DefaultExplorerShortcut = "Ctrl+Alt+Space"
-)
+// DefaultHotkey is the global shortcut that shows the main window. It avoids
+// Alt+Space, which the Windows system window menu and popular launchers already
+// claim, so registering it fails on most machines.
+const DefaultHotkey = "Ctrl+Alt+Space"
+
+// hotkeyDescription labels the binding in OS shortcut settings (Wayland portal).
+const hotkeyDescription = "Xift Main Window"
 
 // ErrInvalidPath is returned when a file operation is given an empty or non-absolute path.
 var ErrInvalidPath = errors.New("platform: file operation requires a non-empty absolute local path")
@@ -26,9 +27,8 @@ type ShortcutBackend interface {
 
 // TrayCallbacks defines the actions exposed by the system tray / menu bar icon.
 type TrayCallbacks struct {
-	OnShowLauncher func()
-	OnShowExplorer func()
-	OnQuit         func()
+	OnShowMain func()
+	OnQuit     func()
 }
 
 // TrayHandle represents a live OS tray icon that can be destroyed on exit.
@@ -50,24 +50,24 @@ type ShellBackend interface {
 
 // Callbacks wires platform hotkey and tray events into the desktop App.
 type Callbacks struct {
-	OnShowLauncher    func()
-	OnShowExplorer    func()
+	OnShowMain        func()
 	OnQuit            func()
 	OnWarningsChanged func(warnings []string)
+	// OnHotkeyChanged receives rebind requests coming from the window worker's
+	// settings page; the host answers them in the worker protocol.
+	OnHotkeyChanged func(acc string)
 }
 
-// Status reports the current state of global shortcuts, tray availability, and user warnings.
+// Status reports the current state of the global shortcut, tray availability, and user warnings.
 type Status struct {
-	LauncherBound   bool
-	LauncherKeys    string
-	ExplorerBound   bool
-	ExplorerKeys    string
+	HotkeyBound     bool
+	HotkeyKeys      string
 	TrayAvailable   bool
 	SessionProtocol string
 	Warnings        []string
 }
 
-// Adapter coordinates global hotkeys, system tray, and ordinary-user file operations.
+// Adapter coordinates the global hotkey, system tray, and ordinary-user file operations.
 type Adapter struct {
 	shortcuts ShortcutBackend
 	tray      TrayBackend
@@ -76,10 +76,12 @@ type Adapter struct {
 	mu            sync.Mutex
 	trayHandle    TrayHandle
 	status        Status
-	launcherWarn  string
-	explorerWarn  string
+	boundAcc      string
+	hotkeyWarn    string
 	trayWarn      string
 	onWarnChanged func([]string)
+	onShowMain    func()
+	initialHotkey string
 }
 
 // NewAdapter constructs the native OS desktop adapter for the current platform.
@@ -96,13 +98,13 @@ func NewAdapterWithBackends(sc ShortcutBackend, tray TrayBackend, shell ShellBac
 	}
 }
 
-// Start registers the system tray and default global hotkeys.
-// Failures are reported honestly in Status.Warnings without crashing or claiming success.
+// Start registers the system tray and the global hotkey.
+// Failures are reported honestly in Status without crashing or claiming success.
 func (a *Adapter) Start(cb Callbacks) Status {
 	a.mu.Lock()
 	a.onWarnChanged = cb.OnWarningsChanged
-	a.launcherWarn = ""
-	a.explorerWarn = ""
+	a.onShowMain = cb.OnShowMain
+	a.hotkeyWarn = ""
 	a.trayWarn = ""
 	a.status = Status{
 		SessionProtocol: detectSessionProtocol(),
@@ -111,9 +113,8 @@ func (a *Adapter) Start(cb Callbacks) Status {
 
 	if a.tray != nil {
 		h, err := a.tray.Create(TrayCallbacks{
-			OnShowLauncher: cb.OnShowLauncher,
-			OnShowExplorer: cb.OnShowExplorer,
-			OnQuit:         cb.OnQuit,
+			OnShowMain: cb.OnShowMain,
+			OnQuit:     cb.OnQuit,
 		})
 		a.mu.Lock()
 		if err != nil {
@@ -127,8 +128,11 @@ func (a *Adapter) Start(cb Callbacks) Status {
 	}
 
 	if a.shortcuts != nil {
-		a.registerOne(true, DefaultLauncherShortcut, "Xift Launcher Quick Search", cb.OnShowLauncher)
-		a.registerOne(false, DefaultExplorerShortcut, "Xift Explorer Search Window", cb.OnShowExplorer)
+		initial := strings.TrimSpace(a.initialHotkey)
+		if initial == "" {
+			initial = DefaultHotkey
+		}
+		a.applyHotkey(initial)
 	}
 
 	a.mu.Lock()
@@ -138,78 +142,99 @@ func (a *Adapter) Start(cb Callbacks) Status {
 	return st
 }
 
-func (a *Adapter) registerOne(isLauncher bool, acc, desc string, fn func()) {
-	label := "Explorer"
-	if isLauncher {
-		label = "Launcher"
+// SetInitialHotkey sets the binding Start registers. Call it before Start.
+func (a *Adapter) SetInitialHotkey(acc string) {
+	a.mu.Lock()
+	a.initialHotkey = acc
+	a.mu.Unlock()
+}
+
+// Hotkey returns the accelerator currently bound, if any.
+func (a *Adapter) Hotkey() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.boundAcc
+}
+
+// SetHotkey binds acc as the global hotkey that shows the main window.
+//
+// The new combination is registered before the old one is released, so a
+// rejection leaves the existing, working binding in place: users must never
+// lose a usable shortcut because they tried an unavailable one.
+func (a *Adapter) SetHotkey(acc string) error {
+	if a.shortcuts == nil {
+		return errors.New("platform: shortcut backend not configured")
 	}
-
-	onKeys := func(bound string) {
-		a.mu.Lock()
-		if strings.TrimSpace(bound) == "" {
-			if isLauncher {
-				a.status.LauncherBound = false
-				a.status.LauncherKeys = ""
-				a.launcherWarn = fmt.Sprintf("%s 全局快捷键 %s 被桌面拒绝或未授权，请改用托盘入口", label, acc)
-			} else {
-				a.status.ExplorerBound = false
-				a.status.ExplorerKeys = ""
-				a.explorerWarn = fmt.Sprintf("%s 全局快捷键 %s 被桌面拒绝或未授权，请改用托盘入口", label, acc)
-			}
-		} else {
-			if isLauncher {
-				a.status.LauncherBound = true
-				a.status.LauncherKeys = bound
-				a.launcherWarn = ""
-			} else {
-				a.status.ExplorerBound = true
-				a.status.ExplorerKeys = bound
-				a.explorerWarn = ""
-			}
-		}
-		a.rebuildWarningsLocked()
-		warnings := append([]string(nil), a.status.Warnings...)
-		cb := a.onWarnChanged
-		a.mu.Unlock()
-
-		if cb != nil {
-			cb(warnings)
-		}
+	trimmed := strings.TrimSpace(acc)
+	if trimmed == "" {
+		return errors.New("platform: 快捷键不能为空")
 	}
+	if err := a.applyHotkey(trimmed); err != nil {
+		return err
+	}
+	return nil
+}
 
-	err := a.shortcuts.Register(acc, desc, onKeys, fn)
+// applyHotkey registers acc and updates Status. It returns the registration
+// error, keeping the previous binding when registration fails.
+func (a *Adapter) applyHotkey(acc string) error {
+	a.mu.Lock()
+	onKeys := a.boundAcc
+	_ = onKeys
+	showMain := a.onShowMain
+	a.mu.Unlock()
+
+	err := a.shortcuts.Register(acc, hotkeyDescription, func(bound string) {
+		a.handleBoundKeys(acc, bound)
+	}, showMain)
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil {
-		warn := fmt.Sprintf("%s 全局快捷键 %s 注册失败（%v），请使用托盘入口打开", label, acc, err)
-		if isLauncher {
-			a.status.LauncherBound = false
-			a.status.LauncherKeys = ""
-			a.launcherWarn = warn
-		} else {
-			a.status.ExplorerBound = false
-			a.status.ExplorerKeys = ""
-			a.explorerWarn = warn
-		}
-		return
+		// Keep whatever was bound before; only record why this attempt failed.
+		a.status.HotkeyBound = a.boundAcc != ""
+		a.status.HotkeyKeys = a.boundAcc
+		a.hotkeyWarn = fmt.Sprintf("全局快捷键 %s 注册失败（%v）", acc, err)
+		a.rebuildWarningsLocked()
+		return err
 	}
-	if isLauncher {
-		a.status.LauncherBound = true
-		a.status.LauncherKeys = acc
+
+	a.boundAcc = acc
+	a.status.HotkeyBound = true
+	a.status.HotkeyKeys = acc
+	a.hotkeyWarn = ""
+	a.rebuildWarningsLocked()
+	return nil
+}
+
+// handleBoundKeys records a deferred OS answer (Wayland portal) for the binding.
+func (a *Adapter) handleBoundKeys(requested, bound string) {
+	a.mu.Lock()
+	if strings.TrimSpace(bound) == "" {
+		a.status.HotkeyBound = false
+		a.status.HotkeyKeys = ""
+		a.boundAcc = ""
+		a.hotkeyWarn = fmt.Sprintf("全局快捷键 %s 被桌面拒绝或未授权", requested)
 	} else {
-		a.status.ExplorerBound = true
-		a.status.ExplorerKeys = acc
+		a.status.HotkeyBound = true
+		a.status.HotkeyKeys = bound
+		a.boundAcc = bound
+		a.hotkeyWarn = ""
+	}
+	a.rebuildWarningsLocked()
+	warnings := append([]string(nil), a.status.Warnings...)
+	cb := a.onWarnChanged
+	a.mu.Unlock()
+
+	if cb != nil {
+		cb(warnings)
 	}
 }
 
 func (a *Adapter) rebuildWarningsLocked() {
+	// Hotkey conflicts are surfaced in the settings page, not as a banner over
+	// the search area; only tray unavailability still earns a warning.
 	var ws []string
-	if a.launcherWarn != "" {
-		ws = append(ws, a.launcherWarn)
-	}
-	if a.explorerWarn != "" {
-		ws = append(ws, a.explorerWarn)
-	}
 	if a.trayWarn != "" {
 		ws = append(ws, a.trayWarn)
 	}
@@ -227,6 +252,13 @@ func (a *Adapter) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.copyStatusLocked()
+}
+
+// HotkeyWarning reports why the last hotkey binding attempt failed, if it did.
+func (a *Adapter) HotkeyWarning() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hotkeyWarn
 }
 
 // Close unregisters global shortcuts and destroys the tray icon.

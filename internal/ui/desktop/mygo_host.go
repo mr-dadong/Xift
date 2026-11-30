@@ -1,12 +1,14 @@
 package desktop
 
 import (
+	"log"
 	"sync"
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	appassets "github.com/mr-dadong/Xift/assets/icons/app"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
 )
 
@@ -45,24 +47,17 @@ func NewMyGoWindowHost() *MyGoWindowHost {
 	return &MyGoWindowHost{}
 }
 
-func windowOptionsForMode(mode WindowMode, view func(c *ui.Context)) mygo.WindowOptions {
-	if mode == ModeLauncher {
-		return mygo.WindowOptions{
-			Title:       "Xift Launcher",
-			Width:       760,
-			Height:      480,
-			MinWidth:    560,
-			MinHeight:   320,
-			AlwaysOnTop: true,
-			Panel:       true,
-			Content:     ui.View(view),
-		}
-	}
+// windowOptionsForMode returns the options for the single main window.
+//
+// It is a standard window on purpose: the app used to open a borderless panel
+// for quick search, which had no title-bar buttons and could not be minimized,
+// maximized or closed the way users expect.
+func windowOptionsForMode(_ WindowMode, view func(c *ui.Context)) mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:     "Xift Explorer",
+		Title:     "Xift",
 		Width:     1120,
 		Height:    720,
-		MinWidth:  760,
+		MinWidth:  720,
 		MinHeight: 460,
 		Content:   ui.View(view),
 	}
@@ -103,6 +98,11 @@ func (h *MyGoWindowHost) Show(mode WindowMode, recreated bool, view func(c *ui.C
 		}
 
 		w := mygo.NewWindow(windowOptionsForMode(mode, view))
+		// SetIcon only affects the window and taskbar surfaces; a failure must
+		// not stop the window from appearing.
+		if err := w.SetIcon(appassets.Icon128PNG); err != nil {
+			log.Printf("desktop: window icon: %v", err)
+		}
 		w.OnClose(func(e *mygo.CloseEvent) {
 			e.PreventDefault()
 			if onUserClose != nil {
