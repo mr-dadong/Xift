@@ -28,6 +28,10 @@ type fakeWatchProvider struct {
 	attempts     map[uint16]int
 	watchDone    chan uint16
 	watchStarted chan uint16
+	subtreeRecs  []provider.ScanRecord
+	subtreeCalls []string
+	subtreeErr   error
+	subtreeGate  chan struct{}
 }
 
 func newFakeWatchProvider() *fakeWatchProvider {
@@ -101,6 +105,29 @@ func (f *fakeWatchProvider) FullScan(_ context.Context, _ provider.VolumeInfo, w
 		}
 	}
 	return cursor, nil
+}
+
+// ScanSubtreeWithRoot replays the configured subtree records for tests that
+// exercise degraded refresh. subtreeCalls records each requested root path.
+func (f *fakeWatchProvider) ScanSubtreeWithRoot(_ context.Context, _ provider.VolumeInfo, dirPath string, writer provider.SegmentWriter) error {
+	f.mu.Lock()
+	f.subtreeCalls = append(f.subtreeCalls, dirPath)
+	recs := append([]provider.ScanRecord(nil), f.subtreeRecs...)
+	err := f.subtreeErr
+	gate := f.subtreeGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if werr := writer.WriteRecord(rec); werr != nil {
+			return werr
+		}
+	}
+	return nil
 }
 
 func (f *fakeWatchProvider) fullScanCount() int {

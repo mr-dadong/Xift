@@ -324,6 +324,8 @@ xift 'content:"mutex" ext:go'   # body filter ANDed with all L1 conditions
 - Without a whitelist or with L2 disabled, a `content:` query returns an empty result **plus a warning** instead of silently ignoring the filter.
 - Budgets: 16 MiB L2 block cache (independent of L1), 4 GiB content-index disk cap (ingestion pauses at the cap), 4 MiB per file.
 - Enable it on the daemon with `xift daemon --l2` (off by default; without the flag no whitelisted directory is read). With the default live watch on, whitelisted changes reach the content index within 60 s.
+- Live content updates do not depend on the event source carrying a path: even when kernel events supply only a parent identifier and a file name (Windows USN Journal), the daemon resolves the path before writing, so creates, modifies, deletes and renames all apply.
+- When event backlog passes halfway the live watch degrades to a directory-level rescan. A failed rescan does not advance that volume's cursor, and the error is reported in `xift status --daemon --json` under `watch.volumes[].last_error`. With `--watch=false` the index stays at its start-up state.
 
 A volume snapshot is a portable, read-only materialization of one volume's rows
 that keeps working after the drive is unplugged:
