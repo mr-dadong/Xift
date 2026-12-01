@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 
 	"golang.org/x/sys/windows"
@@ -31,6 +30,10 @@ type scanDirJob struct {
 	// so the stored timestamp matches the authoritative MFT value instead of a
 	// possibly-lagging directory-index entry.
 	self *pendingDirRecord
+	// foldBoundary marks a subtree that is folded but was opened only to reach a
+	// user whitelist deeper down. Inside it only ancestors of the whitelisted
+	// path may descend; every sibling is emitted as a folded shell.
+	foldBoundary bool
 }
 
 // pendingDirRecord is a directory record awaiting its authoritative timestamp.
@@ -69,10 +72,14 @@ func volumeRootNodeName(rootPath string) string {
 // scanDirectoryTopDown performs strictly read-only top-down early-stop scanning with Pruner,
 // skipping directory junctions/reparse points to prevent infinite cycles.
 //
-// The walk runs on a bounded worker pool (default min(GOMAXPROCS, 16)). A child
+// The walk runs on a bounded worker pool (see resolveWorkers). A child
 // directory's own record is written by the parent's expansion before the child
 // is queued, so every record's parent is always written first and ParentIdx
 // resolution stays O(1) without an out-of-order buffer downstream.
+//
+// A full scan does not populate the live-watch path cache: the watcher resolves
+// parent keys for its own events, and a scan writing one entry per file only
+// burns map inserts nobody reads.
 func (p *Provider) scanDirectoryTopDown(
 	ctx context.Context,
 	vol provider.VolumeInfo,
@@ -80,7 +87,6 @@ func (p *Provider) scanDirectoryTopDown(
 	rootKey uint64,
 	emitRoot bool,
 	writer provider.SegmentWriter,
-	cache *pathKeyCache,
 ) error {
 	cleanRoot := filepath.Clean(rootPath)
 	if rootKey == 0 {
@@ -103,26 +109,11 @@ func (p *Provider) scanDirectoryTopDown(
 			return err
 		}
 	}
-	if cache != nil {
-		cache.put("", cachedPathEntry{nodeKey: rootKey, parentKey: rootKey, isDir: true})
-	}
-
 	mode := vol.EffectiveScanMode()
 	rules := p.pruner.Rules()
 	rootStack := filter.NewIgnoreStack(rules.CaseInsensitive(), rules.GitignoreIgnoreFiles())
 
-	workers := p.opts.Workers
-	if workers <= 0 {
-		workers = runtime.GOMAXPROCS(0)
-		// Measured on a 16-core box: 16 workers is the knee; 24+ regresses
-		// because directory opens saturate the filesystem filter stack.
-		if workers > 16 {
-			workers = 16
-		}
-		if workers < 1 {
-			workers = 1
-		}
-	}
+	workers := provider.ResolveWorkers(p.opts.Workers)
 
 	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -200,7 +191,7 @@ func (p *Provider) scanDirectoryTopDown(
 				queue = queue[:len(queue)-1]
 				qMu.Unlock()
 
-				if err := p.processWindowsDir(scanCtx, vol, cleanRoot, mode, job, buf, writer, cache, enqueue); err != nil {
+				if err := p.processWindowsDir(scanCtx, vol, cleanRoot, mode, job, buf, writer, enqueue); err != nil {
 					setErr(err)
 				}
 				finishOne()
@@ -225,7 +216,6 @@ func (p *Provider) processWindowsDir(
 	job scanDirJob,
 	buf []byte,
 	writer provider.SegmentWriter,
-	cache *pathKeyCache,
 	enqueue func(scanDirJob),
 ) error {
 	if err := ctx.Err(); err != nil {
@@ -306,11 +296,15 @@ func (p *Provider) processWindowsDir(
 				continue
 			}
 			flags := dec.Flags | extraFlags
-			if cache != nil {
-				cache.put(relPath, cachedPathEntry{nodeKey: e.key, parentKey: job.parentKey, isDir: true})
+			descend := dec.Descend
+			if descend && job.foldBoundary && !p.pruner.Rules().IsKeepTarget(relPath) {
+				// A fold-boundary subtree is still folded: only the ancestor chain
+				// of a whitelisted path may continue, everything else is a shell.
+				descend = false
+				flags |= storage.FlagFolded
 			}
 			// Never descend into junctions / symlinks (reparse points) to prevent cycles.
-			if dec.Descend && !e.isReparse {
+			if descend && !e.isReparse {
 				// Defer the record to the child's own expansion: it then uses the
 				// authoritative handle timestamp, which keeps repeated scans of an
 				// unchanged tree byte-identical.
@@ -321,6 +315,7 @@ func (p *Provider) processWindowsDir(
 					depth:        job.depth + 1,
 					parentSystem: (dec.Flags & storage.FlagSystem) != 0,
 					ignoreStack:  job.ignoreStack.Clone(),
+					foldBoundary: job.foldBoundary || dec.FoldBoundary,
 					self: &pendingDirRecord{
 						key:       e.key,
 						parentKey: job.parentKey,
@@ -331,23 +326,17 @@ func (p *Provider) processWindowsDir(
 				})
 				continue
 			}
-			// Folded shell or reparse point: no expansion, write it now. Batch
-			// listings can lag the authoritative timestamp for directories, so
-			// re-read it with a read-only handle to stay identical to the
-			// per-entry tier.
-			mt := e.modTime
-			if mode == provider.ScanModeBatch {
-				if _, _, m, _, okMeta := getFileKeyAndMetaReadOnly(filepath.Join(job.diskDir, e.name)); okMeta {
-					mt = m
-				}
-			}
+			// Folded shell or reparse point: no expansion, write it now. The batch
+			// listing already carries the directory's mtime, so the shell is
+			// emitted without a second open; an extra CreateFile here only to
+			// re-read a timestamp would cost one round-trip per folded directory.
 			if err := writer.WriteRecord(provider.ScanRecord{
 				VolID:     vol.VolID,
 				NodeKey:   e.key,
 				ParentKey: job.parentKey,
 				Name:      e.name,
 				Flags:     flags,
-				ModTime:   mt,
+				ModTime:   e.modTime,
 			}); err != nil {
 				return err
 			}
@@ -368,9 +357,6 @@ func (p *Provider) processWindowsDir(
 			ModTime:   e.modTime,
 		}); err != nil {
 			return err
-		}
-		if cache != nil {
-			cache.put(relPath, cachedPathEntry{nodeKey: e.key, parentKey: job.parentKey, isDir: false})
 		}
 	}
 	return nil

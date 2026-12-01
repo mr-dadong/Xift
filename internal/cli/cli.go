@@ -114,6 +114,10 @@ Usage:
   xift version [--json]               Print build version, commit, and build time
   xift --version                      Print build version (same as xift version)
 
+Index flags (after the index subcommand):
+  --workers <n>       Scan concurrency (0 = throughput-knee default)
+  --json              Emit structured JSON stats (includes the workers used)
+
 Daemon flags (after the daemon subcommand):
   --data-dir <dir>    Index data directory
   --endpoint <addr>   Override the per-user IPC endpoint

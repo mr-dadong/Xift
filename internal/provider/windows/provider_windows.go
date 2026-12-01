@@ -236,12 +236,11 @@ func (p *Provider) FullScan(ctx context.Context, vol provider.VolumeInfo, writer
 		// Unprivileged process: fall back smoothly to read-only top-down traversal.
 	}
 
-	cache := p.getOrCreatePathCache(vol.VolID)
 	scanPath := vol.RootPath
 	if len(scanPath) == 2 && scanPath[1] == ':' {
 		scanPath += `\`
 	}
-	if err := p.scanDirectoryTopDown(ctx, vol, scanPath, vol.RootKey, true, writer, cache); err != nil {
+	if err := p.scanDirectoryTopDown(ctx, vol, scanPath, vol.RootKey, true, writer); err != nil {
 		return 0, err
 	}
 	return 0, nil
@@ -283,8 +282,7 @@ func (p *Provider) ScanSubtree(ctx context.Context, vol provider.VolumeInfo, dir
 		restore := provider.SetLowPriorityThread()
 		defer restore()
 	}
-	cache := p.getOrCreatePathCache(vol.VolID)
-	return p.scanDirectoryTopDown(ctx, vol, dirPath, dirKey, false, writer, cache)
+	return p.scanDirectoryTopDown(ctx, vol, dirPath, dirKey, false, writer)
 }
 
 // ScanSubtreeWithRoot resolves the root FRN and emits the root record first.
@@ -296,6 +294,5 @@ func (p *Provider) ScanSubtreeWithRoot(ctx context.Context, vol provider.VolumeI
 		restore := provider.SetLowPriorityThread()
 		defer restore()
 	}
-	cache := p.getOrCreatePathCache(vol.VolID)
-	return p.scanDirectoryTopDown(ctx, vol, dirPath, 0, true, writer, cache)
+	return p.scanDirectoryTopDown(ctx, vol, dirPath, 0, true, writer)
 }

@@ -23,6 +23,7 @@ type IndexStats struct {
 	DataDir      string  `json:"data_dir"`
 	IndexedNodes uint64  `json:"indexed_nodes"`
 	Volumes      int     `json:"volumes"`
+	Workers      int     `json:"workers"`
 	DurationMs   float64 `json:"duration_ms"`
 }
 
@@ -35,11 +36,13 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		rebuild bool
 		noPrune bool
 		asJSON  bool
+		workers int
 	)
 	fsFlags.StringVar(&dataDir, "data-dir", defaultDataDir(), "index data directory")
 	fsFlags.BoolVar(&rebuild, "rebuild", false, "clear existing index before scanning")
 	fsFlags.BoolVar(&noPrune, "no-prune", false, "disable default noise pruning presets")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON stats")
+	fsFlags.IntVar(&workers, "workers", 0, "scan concurrency (0 = throughput-knee default)")
 
 	if err := fsFlags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -100,7 +103,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			volumes++
 		}
 	} else {
-		prov, err := platform.NewDefaultProvider(pruner, provider.Options{})
+		prov, err := platform.NewDefaultProvider(pruner, provider.Options{Workers: workers})
 		if err != nil {
 			fmt.Fprintf(stderr, "xift index: init platform provider: %v\n", err)
 			return 1
@@ -145,6 +148,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		DataDir:      dataDir,
 		IndexedNodes: totalNodes,
 		Volumes:      volumes,
+		Workers:      provider.ResolveWorkers(workers),
 		DurationMs:   float64(dur.Microseconds()) / 1000.0,
 	}
 

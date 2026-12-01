@@ -24,6 +24,9 @@ type FirstScanConfig struct {
 	Provider provider.FSProvider
 	// Volumes is the set of volumes enumerated at start-up.
 	Volumes []provider.VolumeInfo
+	// ScanWorkers is the scan concurrency reported in status. Zero keeps the
+	// provider's own default; this records it for observability only.
+	ScanWorkers int
 }
 
 // firstScan builds the initial Tier 1 index in the background when the data
@@ -36,6 +39,7 @@ type firstScan struct {
 	scanning     atomic.Bool
 	done         atomic.Bool
 	indexedNodes atomic.Uint64
+	elapsedMS    atomic.Int64
 
 	mu            sync.Mutex
 	currentVolume string
@@ -113,6 +117,8 @@ func (f *firstScan) start(parent context.Context) bool {
 
 func (f *firstScan) run(ctx context.Context) {
 	defer f.wg.Done()
+	start := time.Now()
+	defer func() { f.elapsedMS.Store(time.Since(start).Milliseconds()) }()
 	successes := 0
 	for _, vol := range f.cfg.Volumes {
 		if ctx.Err() != nil {
@@ -198,6 +204,8 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 		CurrentVolume: current,
 		LastError:     lastErr,
 		Volumes:       f.volumes,
+		Workers:       f.cfg.ScanWorkers,
+		ElapsedMS:     f.elapsedMS.Load(),
 	}
 }
 
