@@ -46,6 +46,14 @@ func newPathKeyCache() *pathKeyCache {
 	}
 }
 
+// entryCount reports the number of cached path entries. Used by tests to assert
+// that a full scan leaves the live-watch cache untouched.
+func (c *pathKeyCache) entryCount() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.entries)
+}
+
 func (c *pathKeyCache) put(relPath string, ent cachedPathEntry) {
 	key := strings.ToLower(filepath.ToSlash(relPath))
 	c.mu.Lock()
@@ -122,7 +130,15 @@ func (c *pathKeyCache) renamePrefix(oldRel, newRel string) {
 
 // getFileKeyAndMetaReadOnly opens a file or directory with 0 access mask (metadata query only,
 // strictly read-only — never requests write access) to obtain its NTFS/exFAT 64-bit FileIndex.
+// getFileKeyAndMetaHook, when non-nil, observes every per-entry metadata read.
+// Tests use it to prove a fold decision does not trigger a redundant open. It is
+// nil in production, costing a predictable nil check on each call.
+var getFileKeyAndMetaHook func(fullPath string)
+
 func getFileKeyAndMetaReadOnly(fullPath string) (nodeKey uint64, size int64, modTime int64, attrs uint32, ok bool) {
+	if getFileKeyAndMetaHook != nil {
+		getFileKeyAndMetaHook(fullPath)
+	}
 	p16, err := windows.UTF16PtrFromString(fullPath)
 	if err != nil {
 		return 0, 0, 0, 0, false

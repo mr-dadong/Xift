@@ -54,9 +54,13 @@ func TestPresetThreeLevelActionsAndRootAnchoring(t *testing.T) {
 		}
 	}
 
-	// Unanchored AppData should still be soft-demoted at depth 3
-	if got := eng.ClassifyDir("AppData", "Users/dev/AppData", 3); got != ActionSoftDemote {
-		t.Errorf("ClassifyDir(AppData, depth=3) = %v, want ActionSoftDemote", got)
+	// Unanchored AppData is folded at any depth: it is a per-user cache root, so
+	// only its shell is kept. `$Windows.~BT` is not a cache and stays demoted.
+	if got := eng.ClassifyDir("AppData", "Users/dev/AppData", 3); got != ActionFold {
+		t.Errorf("ClassifyDir(AppData, depth=3) = %v, want ActionFold", got)
+	}
+	if got := eng.ClassifyDir("$Windows.~BT", "$Windows.~BT", 1); got != ActionSoftDemote {
+		t.Errorf("ClassifyDir($Windows.~BT, depth=1) = %v, want ActionSoftDemote", got)
 	}
 }
 

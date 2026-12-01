@@ -171,8 +171,15 @@ func BuiltInProfiles() []Profile {
 			ID:             ProfileOSSystem,
 			Name:           "OS System Directories",
 			DefaultEnabled: true,
-			SoftDemoteDirs: []string{
+			// AppData holds per-user application caches (browsers, IDEs, package
+			// managers) whose entries are noise for a file search: on a typical
+			// machine it is hundreds of thousands of files. Fold it to a single
+			// shell instead of enumerating and soft-demoting every child. A user
+			// whitelist rule still wins over this preset.
+			FoldDirs: []string{
 				"AppData",
+			},
+			SoftDemoteDirs: []string{
 				"$Windows.~BT",
 				"$Windows.~WS",
 			},

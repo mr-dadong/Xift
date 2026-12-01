@@ -170,7 +170,10 @@ func TestSelfDataDirRuleDrivesAllPruningStages(t *testing.T) {
 	stack := NewIgnoreStack(true, false)
 
 	const dataRel = "Users/x/AppData/Local/xift"
-	const notesRel = "Users/x/AppData/Local/xift-notes"
+	// The sibling lives outside AppData: AppData is folded by default (its whole
+	// subtree collapses to one shell), so a sibling *inside* it is never scanned
+	// and cannot demonstrate "only the data dir is excluded".
+	const notesRel = "Users/x/Pictures/xift-notes"
 
 	// Live interception with RelPath present.
 	if dec := pruner.InterceptEvent(EventInput{
@@ -213,7 +216,8 @@ func TestSelfDataDirRuleDrivesAllPruningStages(t *testing.T) {
 	sb.AddDir(801, 800, "AppData")
 	sb.AddDir(802, 801, "Local")
 	sb.AddDir(900, 802, "xift")
-	sb.AddDir(901, 802, "xift-notes")
+	sb.AddDir(810, 800, "Pictures")
+	sb.AddDir(901, 810, "xift-notes")
 	eval := sb.Build()
 
 	if dec := eval.Evaluate(Pass2Record{NodeKey: 900, ParentKey: 802, Name: "xift", IsDir: true, RelPath: dataRel}); dec.Keep {
@@ -222,7 +226,7 @@ func TestSelfDataDirRuleDrivesAllPruningStages(t *testing.T) {
 	if dec := eval.Evaluate(Pass2Record{NodeKey: 950, ParentKey: 900, Name: "wal.log", IsDir: false, RelPath: dataRel + "/index/wal.log"}); dec.Keep {
 		t.Fatalf("Pass2 file(data dir) = %+v, want Keep=false", dec)
 	}
-	if dec := eval.Evaluate(Pass2Record{NodeKey: 901, ParentKey: 802, Name: "xift-notes", IsDir: true, RelPath: notesRel}); !dec.Keep {
+	if dec := eval.Evaluate(Pass2Record{NodeKey: 901, ParentKey: 810, Name: "xift-notes", IsDir: true, RelPath: notesRel}); !dec.Keep {
 		t.Fatalf("Pass2 dir(xift-notes) = %+v, want Keep=true", dec)
 	}
 }
