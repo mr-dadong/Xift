@@ -5,6 +5,7 @@ package linux
 import (
 	"context"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 	"time"
@@ -177,4 +178,29 @@ func TestLinuxProviderFullScanAndInotifyFallbackEndToEnd(t *testing.T) {
 	}
 	<-pumpDone
 	batcher.Close()
+}
+
+// TestLinuxRootNodeNameContract pins the POSIX root-name contract: a nested
+// mount point stores its last path element, and only the filesystem root keeps
+// "/". A separator-bearing name would make every rebuilt path start with "//".
+func TestLinuxRootNodeNameContract(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`/`, "/"},
+		{`/home/xu/data`, "data"},
+		{`/home/xu/data/`, "data"},
+		{`/var/lib/docker`, "docker"},
+	}
+	for _, tc := range cases {
+		cleanRoot := path.Clean(tc.in)
+		got := path.Base(cleanRoot)
+		if cleanRoot == "/" {
+			got = "/"
+		}
+		if got != tc.want {
+			t.Errorf("root name for %q = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }

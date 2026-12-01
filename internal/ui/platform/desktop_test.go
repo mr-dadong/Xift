@@ -213,3 +213,31 @@ func TestPlatformUnicodeAndSpacesPathPassedAsSingleArgument(t *testing.T) {
 		t.Fatalf("expected error for empty path")
 	}
 }
+
+// TestRevealInFolderRejectsInvalidPathWithoutCallingBackend pins the platform
+// contract: the adapter forwards exactly one absolute path, and an invalid path
+// is rejected before the OS file manager is touched.
+func TestRevealInFolderRejectsInvalidPathWithoutCallingBackend(t *testing.T) {
+	sc := newFakeShortcutBackend()
+	tray := &fakeTrayBackend{}
+	shell := &fakeShellBackend{}
+	adapter := NewAdapterWithBackends(sc, tray, shell)
+	defer adapter.Close()
+
+	for _, bad := range []string{"", "relative/path.txt", "quote\"inside", "newline\ninside", "nul\x00inside"} {
+		if err := adapter.RevealInFolder(bad); err == nil {
+			t.Errorf("RevealInFolder(%q) = nil, want an error", bad)
+		}
+	}
+	if len(shell.revealedArgs) != 0 {
+		t.Fatalf("backend called for invalid paths: %v", shell.revealedArgs)
+	}
+
+	good := filepath.Join(t.TempDir(), "real.txt")
+	if err := adapter.RevealInFolder(good); err != nil {
+		t.Fatalf("RevealInFolder(%q): %v", good, err)
+	}
+	if len(shell.revealedArgs) != 1 || shell.revealedArgs[0] != good {
+		t.Fatalf("revealed = %v, want [%q]", shell.revealedArgs, good)
+	}
+}

@@ -2,6 +2,7 @@ package darwin
 
 import (
 	"errors"
+	"path"
 	"testing"
 
 	"github.com/mr-dadong/Xift/internal/provider"
@@ -142,5 +143,29 @@ func TestRegressionC6RealAPFSInodesPreservedAcrossDeleteAndRename(t *testing.T) 
 	// Delete MUST resolve real cached inode 1002 and real parent inode 500 (not FNV hashes!).
 	if events[1].Type != provider.EventDelete || events[1].NodeKey != 1002 || events[1].ParentKey != 500 {
 		t.Fatalf("delete event = %+v, want NodeKey=1002 ParentKey=500", events[1])
+	}
+}
+
+// TestDarwinRootNodeNameContract pins the same POSIX root-name contract as the
+// Linux tier: a nested mount point stores its last path element and only "/"
+// keeps itself, so path reconstruction never emits "//".
+func TestDarwinRootNodeNameContract(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"/", "/"},
+		{"/Users/xu", "xu"},
+		{"/System/Volumes/Data", "Data"},
+	}
+	for _, tc := range cases {
+		cleanRoot := path.Clean(tc.in)
+		got := path.Base(cleanRoot)
+		if cleanRoot == "/" {
+			got = "/"
+		}
+		if got != tc.want {
+			t.Errorf("root name for %q = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

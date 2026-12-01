@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/mr-dadong/Xift/internal/query"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/icons"
+	"github.com/mr-dadong/Xift/internal/ui/platform"
 	"github.com/mr-dadong/Xift/internal/ui/preview"
 )
 
@@ -586,6 +588,14 @@ func (a *App) RevealSelected() error {
 	if !ok || a.opener == nil {
 		return nil
 	}
+	// The result may name a file that has since been deleted, or a directory an
+	// unplugged volume took away. Handing such a path to the OS file manager
+	// opens a window parked somewhere unrelated (a Desktop window, for one), so
+	// refuse up front and say why instead of acting on it.
+	if err := a.revealTargetUsable(row.Path); err != nil {
+		a.setStatus("定位失败: " + err.Error())
+		return err
+	}
 	err := a.opener.RevealInFolder(row.Path)
 	if err != nil {
 		a.setStatus("定位失败: " + err.Error())
@@ -594,6 +604,22 @@ func (a *App) RevealSelected() error {
 		a.search.RecordOpen(row.Path)
 	}
 	return err
+}
+
+// revealTargetUsable validates that absPath is an absolute path whose parent
+// directory currently exists.
+func (a *App) revealTargetUsable(absPath string) error {
+	clean, err := platform.ValidateAbsolutePath(absPath)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(clean)
+	if info, statErr := os.Stat(dir); statErr != nil {
+		return fmt.Errorf("目录不存在: %s", dir)
+	} else if !info.IsDir() {
+		return fmt.Errorf("目录不存在: %s", dir)
+	}
+	return nil
 }
 
 func (a *App) setStatus(msg string) {
