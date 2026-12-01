@@ -77,6 +77,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 func TestLiveWatchReportsStaleUntilCompensated(t *testing.T) {
 	prov := newFakeWatchProvider()
 	prov.scanGate = make(chan struct{})
+	prov.scanRecs = []provider.ScanRecord{{VolID: 1, NodeKey: 1, ParentKey: 1, Name: "root", Flags: storage.FlagDir}}
 	_, w := startCatchUpWatch(t, prov, map[uint16]catchUpPlan{
 		1: {Stale: staleReasonNoJournal},
 	}, 10*time.Millisecond, nil)
@@ -103,6 +104,7 @@ func TestLiveWatchReportsStaleUntilCompensated(t *testing.T) {
 func TestLiveWatchCompensationFailureRetries(t *testing.T) {
 	prov := newFakeWatchProvider()
 	prov.scanErr = errors.New("volume read denied")
+	prov.scanRecs = []provider.ScanRecord{{VolID: 1, NodeKey: 1, ParentKey: 1, Name: "root", Flags: storage.FlagDir}}
 	_, w := startCatchUpWatch(t, prov, map[uint16]catchUpPlan{
 		1: {Stale: staleReasonNoJournal},
 	}, time.Millisecond, nil)
@@ -136,6 +138,7 @@ func TestLiveWatchCompensationFailureRetries(t *testing.T) {
 // subscription must start at zero instead of inheriting it.
 func TestLiveWatchDoesNotInheritEphemeralCursor(t *testing.T) {
 	prov := newFakeWatchProvider()
+	prov.scanRecs = []provider.ScanRecord{{VolID: 1, NodeKey: 1, ParentKey: 1, Name: "root", Flags: storage.FlagDir}}
 	_, _ = startCatchUpWatch(t, prov, map[uint16]catchUpPlan{
 		1: {Stale: staleReasonNoJournal},
 	}, 10*time.Millisecond, func(store *storage.Engine) {
@@ -198,6 +201,7 @@ func TestLiveWatchResumesJournalCursorWithoutScan(t *testing.T) {
 func TestLiveWatchCompensationDoesNotBlockQueries(t *testing.T) {
 	prov := newFakeWatchProvider()
 	prov.scanGate = make(chan struct{})
+	prov.scanRecs = []provider.ScanRecord{{VolID: 1, NodeKey: 1, ParentKey: 1, Name: "root", Flags: storage.FlagDir}}
 	store, _ := startCatchUpWatch(t, prov, map[uint16]catchUpPlan{
 		1: {Stale: staleReasonNoJournal},
 	}, 10*time.Millisecond, nil)
