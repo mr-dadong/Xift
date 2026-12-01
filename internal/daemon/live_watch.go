@@ -34,6 +34,10 @@ type WatchConfig struct {
 	Pruner *filter.Pruner
 	// OnRescanDir rebuilds a directory after overload degradation.
 	OnRescanDir func(ev provider.FileEvent) error
+	// CatchUp carries the start-up decision per volume (see planCatchUp). A nil
+	// map keeps the historical behaviour: resume from the persisted cursor and
+	// report every volume as current. Production assembly always supplies it.
+	CatchUp map[uint16]catchUpPlan
 }
 
 type watchState string
@@ -44,6 +48,10 @@ const (
 	watchStateRetrying    watchState = "retrying"
 	watchStateUnsupported watchState = "unsupported"
 	watchStateDisabled    watchState = "disabled"
+	// watchStateStale means the index is known to lag the disk: the changes made
+	// while this process was not running cannot be replayed from the event
+	// source. It is replaced by rebuilding once the compensating scan starts.
+	watchStateStale watchState = "stale"
 )
 
 // volumeWatchState is the externally reported state of one volume stream.
@@ -54,7 +62,11 @@ type volumeWatchState struct {
 	Cursor  uint64
 	LastErr string
 	Rebuilt uint64
-	mu      sync.Mutex
+	// StaleReason is non-empty while the index is known to lag the disk.
+	StaleReason string
+	// Compensated counts completed compensating scans for this volume.
+	Compensated uint64
+	mu          sync.Mutex
 }
 
 func (s *volumeWatchState) set(state watchState, err error) {
@@ -71,6 +83,24 @@ func (s *volumeWatchState) setCursor(cursor uint64) {
 	if cursor > s.Cursor {
 		s.Cursor = cursor
 	}
+	s.mu.Unlock()
+}
+
+// setStale records that this volume lags the disk, and why.
+func (s *volumeWatchState) setStale(reason string) {
+	s.mu.Lock()
+	s.StaleReason = reason
+	s.State = watchStateStale
+	s.mu.Unlock()
+}
+
+// finishCompensation clears the stale marker after a successful scan: only now
+// may the volume be reported as receiving events again.
+func (s *volumeWatchState) finishCompensation() {
+	s.mu.Lock()
+	s.StaleReason = ""
+	s.State = watchStateWatching
+	s.Compensated++
 	s.mu.Unlock()
 }
 
@@ -95,6 +125,7 @@ type liveWatch struct {
 	mu         sync.Mutex
 	states     map[uint16]*volumeWatchState
 	volByID    map[uint16]provider.VolumeInfo
+	plan       map[uint16]catchUpPlan
 	unresolved atomic.Uint64
 }
 
@@ -125,6 +156,7 @@ func startLiveWatch(parent context.Context, store *storage.Engine, cfg WatchConf
 		cancel:  cancel,
 		states:  make(map[uint16]*volumeWatchState, len(cfg.Volumes)),
 		volByID: volByID,
+		plan:    cfg.CatchUp,
 	}
 	// Degraded batches must always have a handler: without one the sink refuses to
 	// advance the cursor and the changes would keep being retried, never applied.
@@ -151,6 +183,15 @@ func (w *liveWatch) runVolume(vol provider.VolumeInfo, st *volumeWatchState) {
 		base = time.Second
 	}
 	backoff := base
+	if plan, ok := w.plan[vol.VolID]; ok && plan.Stale != "" {
+		// The index is known to lag the disk and no event source can replay the
+		// gap, so rebuild before subscribing. Reporting "watching" here would be
+		// the lie this whole change exists to remove.
+		if !w.compensate(vol, st, plan.Stale, base) {
+			return
+		}
+		backoff = base
+	}
 	for {
 		if w.ctx.Err() != nil {
 			return
@@ -455,13 +496,48 @@ func (w *liveWatch) rebuildVolume(ctx context.Context, vol provider.VolumeInfo, 
 	return nil
 }
 
-// sinceCursor returns the persisted journal cursor for volID, or zero when the
-// volume has never been indexed.
+// sinceCursor returns the cursor to hand to provider.Watch.
+//
+// With a plan, only a volume whose persisted cursor is a real journal position
+// inherits it; everything else starts at zero, because on those platforms the
+// stored value is this process's own sequence number from a previous process.
 func (w *liveWatch) sinceCursor(volID uint16) uint64 {
+	if w.plan != nil {
+		return w.plan[volID].ResumeFrom
+	}
 	if vc, ok := w.store.VolumeCursor(volID); ok {
 		return vc.Cursor
 	}
 	return 0
+}
+
+// compensate rebuilds a volume that cannot be resumed from its persisted cursor,
+// retrying with backoff until it succeeds or the daemon stops. It reports whether
+// the volume is now current.
+func (w *liveWatch) compensate(vol provider.VolumeInfo, st *volumeWatchState, reason string, base time.Duration) bool {
+	st.setStale(reason)
+	backoff := base
+	for {
+		if w.ctx.Err() != nil {
+			return false
+		}
+		st.set(watchStateRebuilding, nil)
+		if err := w.rebuildVolume(w.ctx, vol, st); err == nil {
+			st.finishCompensation()
+			return true
+		} else {
+			// The stale reason stays: the volume is still behind, and the error
+			// says why the recovery has not finished.
+			st.set(watchStateRetrying, err)
+		}
+		if !w.sleep(backoff) {
+			return false
+		}
+		backoff *= 2
+		if backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+	}
 }
 
 // dispatch delivers one coalesced batch to L1 first, then to L2.
@@ -553,12 +629,14 @@ func (w *liveWatch) volumeSnapshots() []volumeStatus {
 	for _, st := range w.states {
 		st.mu.Lock()
 		out = append(out, volumeStatus{
-			VolID:   st.VolID,
-			Root:    st.Root,
-			State:   string(st.State),
-			Cursor:  st.Cursor,
-			LastErr: st.LastErr,
-			Rebuilt: st.Rebuilt,
+			VolID:       st.VolID,
+			Root:        st.Root,
+			State:       string(st.State),
+			Cursor:      st.Cursor,
+			LastErr:     st.LastErr,
+			Rebuilt:     st.Rebuilt,
+			StaleReason: st.StaleReason,
+			Compensated: st.Compensated,
 		})
 		st.mu.Unlock()
 	}
@@ -575,12 +653,14 @@ func (w *liveWatch) WatchStatus() ipc.WatchStatus {
 	}
 	for _, v := range internal.Volumes {
 		out.Volumes = append(out.Volumes, ipc.VolumeWatchStatus{
-			VolID:   v.VolID,
-			Root:    v.Root,
-			State:   v.State,
-			Cursor:  v.Cursor,
-			LastErr: v.LastErr,
-			Rebuilt: v.Rebuilt,
+			VolID:       v.VolID,
+			Root:        v.Root,
+			State:       v.State,
+			Cursor:      v.Cursor,
+			LastErr:     v.LastErr,
+			Rebuilt:     v.Rebuilt,
+			StaleReason: v.StaleReason,
+			Compensated: v.Compensated,
 		})
 	}
 	return out
@@ -601,6 +681,10 @@ type volumeStatus struct {
 	Cursor  uint64 `json:"cursor"`
 	LastErr string `json:"last_error,omitempty"`
 	Rebuilt uint64 `json:"rebuilt"`
+	// StaleReason explains why the index lags the disk; empty when it does not.
+	StaleReason string `json:"stale_reason,omitempty"`
+	// Compensated counts completed compensating scans.
+	Compensated uint64 `json:"compensated,omitempty"`
 }
 
 // watchStatus is the JSON shape of the `watch.status` admin operation.
