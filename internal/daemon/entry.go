@@ -24,6 +24,13 @@ var newProvider = func(pruner *filter.Pruner) (provider.FSProvider, error) {
 	return platform.NewDefaultProvider(pruner, provider.Options{})
 }
 
+// scanWorkers is the concurrency the default provider will use, for status
+// reporting. The provider resolves the same rule internally; this mirrors it so
+// the reported number matches the workers actually running.
+func scanWorkers() int {
+	return provider.ResolveWorkers(0)
+}
+
 // runDaemon starts the daemon server. Tests replace it to assert the assembled
 // configuration without binding a real endpoint.
 var runDaemon = Run
@@ -129,7 +136,7 @@ func daemonConfig(ctx context.Context, dataDir, endpoint string, enableL2, enabl
 		cfg.Watch = &WatchConfig{Provider: prov, Volumes: vols, Enabled: true, Pruner: pruner}
 	}
 	if enableFirstScan {
-		cfg.FirstScan = &FirstScanConfig{Provider: prov, Volumes: vols, Enabled: true}
+		cfg.FirstScan = &FirstScanConfig{Provider: prov, Volumes: vols, Enabled: true, ScanWorkers: scanWorkers()}
 	}
 	return cfg, nil
 }
