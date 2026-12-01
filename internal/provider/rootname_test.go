@@ -5,17 +5,19 @@ import (
 	"testing"
 )
 
-// TestVolumeRootNodeName covers the platform-neutral contract: the returned
-// name never carries a separator, nested roots keep their last element, and the
-// filesystem root keeps "/".
-func TestVolumeRootNodeName(t *testing.T) {
+// TestVolumeRootNodeNamePosixRoots pins that a POSIX root stores the whole mount
+// point. Keeping only the last element would drop the prefix of every path
+// below it (`data/code/1panel` instead of `/home/xu/data/code/1panel`).
+//
+// The rule is decided from the path's shape, so this runs on every host.
+func TestVolumeRootNodeNamePosixRoots(t *testing.T) {
 	cases := []struct {
 		in, want string
 	}{
 		{`/`, "/"},
-		{`/home/xu/data`, "data"},
-		{`/home/xu/data/`, "data"},
-		{`/var/lib`, "lib"},
+		{`/home/xu/data`, "/home/xu/data"},
+		{`/home/xu/data/`, "/home/xu/data"},
+		{`/var/lib`, "/var/lib"},
 	}
 	for _, tc := range cases {
 		if got := VolumeRootNodeName(tc.in); got != tc.want {
@@ -24,11 +26,14 @@ func TestVolumeRootNodeName(t *testing.T) {
 	}
 }
 
-// TestVolumeRootNodeNameDriveRoots is Windows-only: filepath.VolumeName does not
-// recognise drive letters elsewhere, so these inputs are meaningless on POSIX.
+// TestVolumeRootNodeNameDriveRoots pins that a Windows drive root stores the
+// bare letter.
+//
+// Drive semantics come from filepath.VolumeName, which only recognises drive
+// letters on Windows; the scanner never receives a drive path on POSIX either.
 func TestVolumeRootNodeNameDriveRoots(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("drive-letter paths are Windows-only")
+		t.Skip("drive-letter semantics come from filepath.VolumeName on Windows")
 	}
 	cases := []struct {
 		in, want string
@@ -46,13 +51,14 @@ func TestVolumeRootNodeNameDriveRoots(t *testing.T) {
 }
 
 // TestVolumeRootNeedsHealOnlyForViolations pins that a compliant name is left
-// alone and only a separator-bearing or relative form is repaired.
+// alone and a violating one is repaired.
 func TestVolumeRootNeedsHealOnlyForViolations(t *testing.T) {
-	if VolumeRootNeedsHeal("data", `/home/xu/data`) {
+	if VolumeRootNeedsHeal("/home/xu/data", `/home/xu/data`) {
 		t.Error("a compliant POSIX root name must not need healing")
 	}
-	if !VolumeRootNeedsHeal("data/", `/home/xu/data`) {
-		t.Error("a separator-bearing root name must be healed")
+	// Older builds stored only the last element, dropping the prefix.
+	if !VolumeRootNeedsHeal("data", `/home/xu/data`) {
+		t.Error("a truncated POSIX root name must be healed")
 	}
 	if runtime.GOOS != "windows" {
 		return
