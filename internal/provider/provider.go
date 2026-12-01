@@ -163,8 +163,11 @@ type FileEvent struct {
 
 // Options configures platform FSProvider behavior.
 type Options struct {
-	// Workers controls concurrency for top-down directory scanning (Linux/fallback).
-	// Zero uses a sensible default based on GOMAXPROCS.
+	// Workers controls concurrency for top-down directory scanning (Windows/Linux/fallback).
+	// A positive value is used verbatim. Zero selects the default, which sits at
+	// the scan throughput knee rather than scaling with every core (half the
+	// cores clamped to [4, 8]) so a background scan leaves foreground CPU
+	// headroom; pass a larger value explicitly when tuning for raw throughput.
 	Workers int
 	// IncludeRemovable includes removable drives during EnumerateVolumes when true.
 	IncludeRemovable bool
