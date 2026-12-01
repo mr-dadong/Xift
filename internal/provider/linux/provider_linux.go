@@ -110,3 +110,9 @@ func (p *Provider) ScanSubtreeWithRoot(ctx context.Context, vol provider.VolumeI
 	}
 	return p.scanTopDownLinux(ctx, vol, dirPath, 0, true, writer)
 }
+
+// CursorCatchUp reports whether a persisted cursor can be resumed. inotify and
+// fanotify keep no history, so the cursor a previous process persisted is only a
+// starting sequence number for this process: it says nothing about the changes
+// made while the daemon was not running.
+func (p *Provider) CursorCatchUp(provider.VolumeInfo) bool { return false }

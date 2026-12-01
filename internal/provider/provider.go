@@ -235,3 +235,24 @@ type FSProvider interface {
 	// (ParentKey == NodeKey), letting callers compose paths from parent keys.
 	ScanSubtreeWithRoot(ctx context.Context, vol VolumeInfo, dirPath string, writer SegmentWriter) error
 }
+
+// CursorCatchUpReporter is implemented by providers that can say whether a
+// subscription started at a persisted cursor will replay the events that
+// happened while no watcher was running.
+//
+// Only a durable kernel journal (Windows USN, macOS FSEvents) can answer yes; an
+// inotify/fanotify or ReadDirectoryChangesW stream keeps no history, so a cursor
+// carried across a restart is a fresh in-process sequence number, not a position.
+type CursorCatchUpReporter interface {
+	CursorCatchUp(vol VolumeInfo) bool
+}
+
+// CursorCatchUp asks p whether vol can resume from a persisted cursor. Providers
+// that do not implement CursorCatchUpReporter fall back to the volume's journal
+// hint so hand-built volumes and third-party providers keep working.
+func CursorCatchUp(p FSProvider, vol VolumeInfo) bool {
+	if r, ok := p.(CursorCatchUpReporter); ok {
+		return r.CursorCatchUp(vol)
+	}
+	return vol.SupportsJournal
+}

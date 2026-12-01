@@ -61,6 +61,33 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer store.Close()
 
+	// The marker is what lets the next start tell "clean stop" from "killed",
+	// and what kind of cursor each volume left behind. Registering the stop
+	// closure here (after store.Close) makes it run after the watchers and
+	// before the engine closes, which is the only window where the marker can
+	// truthfully say the last batch was applied.
+	runPath := runStatePath(dataDir)
+	prev, prevErr := loadRunState(runPath)
+	prevUnusable := prevErr != nil && !errors.Is(prevErr, errNoRunState)
+	var runMark *runState
+	var watch *liveWatch
+	defer func() {
+		if watch != nil {
+			watch.Close()
+		}
+		if runMark == nil {
+			return
+		}
+		// Writing the marker after the watchers stop is what makes phase=clean
+		// mean "no batch was still in flight". Durability of the batches
+		// themselves is the WAL's job, not this file's.
+		if err := markRunStateClean(runPath, runMark, store.VolumeCursor, time.Now()); err != nil && cfg.OnHealError != nil {
+			// A marker we could not rewrite leaves phase=running, which the next
+			// start reads as "unproven" - the safe direction.
+			cfg.OnHealError(err)
+		}
+	}()
+
 	var l2p *L2Pipeline
 	if cfg.L2 != nil {
 		var err error
@@ -101,15 +128,16 @@ func Run(ctx context.Context, cfg Config) error {
 		defer first.Close()
 	}
 
-	var watch *liveWatch
 	if cfg.Watch != nil {
-		var err error
-		watch, err = startLiveWatch(ctx, store, *cfg.Watch, l2p)
+		plan, mark := prepareCatchUp(cfg.Watch, prev, prevUnusable, store, dataDir, time.Now(), cfg.OnHealError)
+		runMark = mark
+		wc := *cfg.Watch
+		wc.CatchUp = plan
+		watch, err = startLiveWatch(ctx, store, wc, l2p)
 		if err != nil {
 			_ = ln.Close()
 			return err
 		}
-		defer watch.Close()
 	}
 
 	indexDir := filepath.Join(dataDir, "index")
