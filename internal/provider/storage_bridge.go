@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"sync"
@@ -170,8 +171,16 @@ func (s *StorageEventSink) setError(err error) {
 // runs onRescanDir BEFORE advancing any volume cursor that had pending rescans, and applies
 // mutations atomically via Engine.ApplyBatch.
 func (s *StorageEventSink) HandleBatch(batch EventBatch) {
+	s.HandleBatchTracked(batch)
+}
+
+// HandleBatchTracked behaves like HandleBatch and additionally returns the cursor
+// each volume actually persisted. A volume whose degraded refresh failed (or has no
+// handler) is absent, so callers reporting status do not claim progress that never
+// happened.
+func (s *StorageEventSink) HandleBatchTracked(batch EventBatch) map[uint16]uint64 {
 	if s.engine == nil {
-		return
+		return nil
 	}
 	muts := make([]storage.Mutation, 0, len(batch.Events)+len(batch.Cursors))
 	var rescans []FileEvent
@@ -216,15 +225,21 @@ func (s *StorageEventSink) HandleBatch(batch EventBatch) {
 		})
 	}
 
+	applied := make(map[uint16]uint64, len(batch.Cursors))
+	for volID, cursor := range batch.Cursors {
+		if _, hasRescan := rescanVols[volID]; !hasRescan {
+			applied[volID] = cursor
+		}
+	}
 	if len(muts) > 0 {
 		if err := s.engine.ApplyBatch(muts); err != nil {
 			s.setError(err)
-			return
+			return nil
 		}
 	}
 
 	if len(rescans) == 0 {
-		return
+		return applied
 	}
 
 	failedRescanVols := make(map[uint16]struct{})
@@ -234,6 +249,15 @@ func (s *StorageEventSink) HandleBatch(batch EventBatch) {
 				s.setError(err)
 				failedRescanVols[rescans[i].VolID] = struct{}{}
 			}
+		}
+	} else {
+		// No handler means the degraded events were NOT recovered. Treating those
+		// volumes as successful would advance past changes that never reached the
+		// index, losing them for good, so leave the cursor where it is.
+		err := errors.New("provider: no rescan handler installed for degraded refresh")
+		s.setError(err)
+		for _, ev := range rescans {
+			failedRescanVols[ev.VolID] = struct{}{}
 		}
 	}
 
@@ -252,11 +276,18 @@ func (s *StorageEventSink) HandleBatch(batch EventBatch) {
 			})
 		}
 	}
+	for _, m := range postCursors {
+		applied[m.VolID] = m.Cursor
+	}
 	if len(postCursors) > 0 {
 		if err := s.engine.ApplyBatch(postCursors); err != nil {
 			s.setError(err)
+			for _, m := range postCursors {
+				delete(applied, m.VolID)
+			}
 		}
 	}
+	return applied
 }
 
 // collectSubtreeDescendantKeys returns the NodeKeys of all live descendants under (volID, rootDirKey)
