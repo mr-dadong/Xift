@@ -301,6 +301,17 @@ func isTransientPipeConnectError(err error) bool {
 		errors.Is(err, windows.ERROR_OPERATION_ABORTED)
 }
 
+// isTransientPeerError reports whether reading the peer's identity failed
+// because the pipe instance is already going away, rather than because the peer
+// is someone else.
+func isTransientPeerError(err error) bool {
+	return errors.Is(err, windows.ERROR_NO_DATA) ||
+		errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED) ||
+		errors.Is(err, windows.ERROR_BROKEN_PIPE) ||
+		errors.Is(err, windows.ERROR_OPERATION_ABORTED) ||
+		errors.Is(err, windows.ERROR_INVALID_HANDLE)
+}
+
 func dialTransportWithOptions(ctx context.Context, opts DialOptions) (net.Conn, error) {
 	ep := opts.Endpoint
 	if ep == "" {
@@ -337,6 +348,18 @@ func dialTransportWithOptions(ctx context.Context, opts DialOptions) (net.Conn, 
 			serverSID, serr := namedPipeServerSID(h)
 			if serr != nil {
 				_ = windows.CloseHandle(h)
+				// A server instance that accepted and is now closing looks
+				// connectable but has no readable process id any more. That is
+				// the same transient state as ERROR_PIPE_BUSY, so retry the next
+				// instance instead of failing the whole dial.
+				if isTransientPeerError(serr) {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(5 * time.Millisecond):
+						continue
+					}
+				}
 				return nil, fmt.Errorf("ipc: verify server identity: %w", serr)
 			}
 			if verr := verifyPeer(serverSID, selfSID, opts.peerVerifier); verr != nil {
