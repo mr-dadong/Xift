@@ -15,6 +15,7 @@ import (
 
 	"github.com/mr-dadong/Xift/internal/filter"
 	"github.com/mr-dadong/Xift/internal/provider"
+	"github.com/mr-dadong/Xift/internal/storage"
 )
 
 // recordSink collects ScanRecords from concurrent workers.
@@ -92,7 +93,7 @@ func TestScanDirectoryTopDownWorkersProduceSameSet(t *testing.T) {
 	run := func(workers int) map[string]struct{} {
 		p := newScanProvider(t, workers)
 		sink := &recordSink{}
-		if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink, nil); err != nil {
+		if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink); err != nil {
 			t.Fatalf("workers=%d scan: %v", workers, err)
 		}
 		return recordSet(sink.snapshot())
@@ -116,8 +117,15 @@ func TestScanDirectoryTopDownWorkersProduceSameSet(t *testing.T) {
 }
 
 // TestScanDirectoryTopDownTiersProduceSameSet is the golden parity guard for
-// the batch tier: the same tree must yield the same records via batch
+// the two enumeration tiers: the same tree must yield the same records via batch
 // enumeration and via the per-entry fallback.
+//
+// Directory mtimes are excluded from the comparison. The batch tier reads the
+// parent's listing entry, which can lag the authoritative directory record by a
+// sub-millisecond update window, while the per-entry tier opens each directory
+// and reads its live record; the two are allowed to differ (a folded shell is
+// emitted straight from the listing now). Everything else — node keys, names,
+// sizes, flags, and parent/child structure — must match exactly.
 func TestScanDirectoryTopDownTiersProduceSameSet(t *testing.T) {
 	root := buildFixtureTree(t)
 
@@ -125,10 +133,19 @@ func TestScanDirectoryTopDownTiersProduceSameSet(t *testing.T) {
 		p := newScanProvider(t, 4)
 		sink := &recordSink{}
 		vol := provider.VolumeInfo{VolID: 1, RootPath: root, FSType: "DIR", CaseInsensitive: true, ScanMode: mode}
-		if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink, nil); err != nil {
+		if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink); err != nil {
 			t.Fatalf("mode=%s scan: %v", mode, err)
 		}
-		return recordSet(sink.snapshot())
+		recs := sink.snapshot()
+		set := make(map[string]struct{}, len(recs))
+		for _, r := range recs {
+			mt := r.ModTime
+			if (r.Flags & storage.FlagDir) != 0 {
+				mt = 0 // directory mtime may legitimately differ across tiers
+			}
+			set[fmt.Sprintf("%d|%d|%s|%d|%d|%d", r.NodeKey, r.ParentKey, r.Name, r.Flags, r.Size, mt)] = struct{}{}
+		}
+		return set
 	}
 
 	batch := scan(provider.ScanModeBatch)
@@ -155,7 +172,7 @@ func TestScanDirectoryTopDownParentBeforeChild(t *testing.T) {
 	vol := provider.VolumeInfo{VolID: 1, RootPath: root, FSType: "DIR", CaseInsensitive: true, ScanMode: provider.ScanModeBatch}
 	p := newScanProvider(t, 8)
 	sink := &recordSink{}
-	if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink, nil); err != nil {
+	if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
 
@@ -231,7 +248,7 @@ func TestScanDirectoryTopDownCancelExits(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- p.scanDirectoryTopDown(ctx, vol, root, 0, true, sink, nil)
+		done <- p.scanDirectoryTopDown(ctx, vol, root, 0, true, sink)
 	}()
 	cancel()
 
@@ -252,7 +269,7 @@ func TestScanDirectoryTopDownSkipsIgnoredSubtree(t *testing.T) {
 	vol := provider.VolumeInfo{VolID: 1, RootPath: root, FSType: "DIR", CaseInsensitive: true, ScanMode: provider.ScanModeBatch}
 	p := newScanProvider(t, 8)
 	sink := &recordSink{}
-	if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink, nil); err != nil {
+	if err := p.scanDirectoryTopDown(context.Background(), vol, root, 0, true, sink); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
 
