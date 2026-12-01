@@ -205,8 +205,8 @@ func TestLauncherRendersIndexProgressInsteadOfRetry(t *testing.T) {
 
 	tester := ui.NewTester(app.renderView, 760, 480)
 	tester.Frame()
-	if !tester.HasText("正在建立索引 · 已索引 1234 项") {
-		t.Fatalf("launcher texts = %v, want the indexing progress banner", tester.Texts())
+	if !tester.HasText("正在建立索引 · 1,234 项") {
+		t.Fatalf("launcher texts = %v, want the building-state anchor", tester.Texts())
 	}
 	if tester.HasText("重试连接") {
 		t.Fatalf("launcher texts = %v, must not show retry while indexing", tester.Texts())
@@ -224,8 +224,8 @@ func TestLauncherShowsIndexProgressOnShowWithoutQuery(t *testing.T) {
 
 	tester := ui.NewTester(app.renderView, 760, 480)
 	tester.Frame()
-	if !tester.HasText("正在建立索引 · 已索引 77 项") {
-		t.Fatalf("launcher texts = %v, want the indexing banner without a query", tester.Texts())
+	if !tester.HasText("正在建立索引 · 77 项") {
+		t.Fatalf("launcher texts = %v, want the building-state anchor without a query", tester.Texts())
 	}
 }
 

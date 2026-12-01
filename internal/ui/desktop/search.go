@@ -50,6 +50,7 @@ type SearchConfig struct {
 	PathSep           byte
 	RequestTimeout    time.Duration
 	IndexPollInterval time.Duration
+	Now               func() time.Time
 	OnChange          func()
 }
 
@@ -74,6 +75,15 @@ type SearchSnapshot struct {
 	IndexedNodes uint64
 	IndexDone    bool
 	IndexError   string
+	// CurrentVolume, Volumes, ElapsedMS and Workers mirror the optional
+	// index.status fields; older daemons leave them zero-valued.
+	CurrentVolume string
+	Volumes       []ipc.VolumeScanStatus
+	ElapsedMS     int64
+	Workers       int
+	// IndexCompletedAt is stamped once when this controller observes the
+	// scanning -> done transition and stays zero otherwise.
+	IndexCompletedAt time.Time
 }
 
 // RowAt returns the materialized row for global virtual index idx if it resides
@@ -102,6 +112,7 @@ type SearchController struct {
 	pathSep           byte
 	requestTimeout    time.Duration
 	indexPollInterval time.Duration
+	nowFn             func() time.Time
 	onChange          func()
 
 	mu           sync.Mutex
@@ -129,6 +140,11 @@ type SearchController struct {
 	indexDone        bool
 	indexErr         string
 	indexWasScanning bool
+	indexVolume      string
+	indexVolumes     []ipc.VolumeScanStatus
+	indexElapsedMS   int64
+	indexWorkers     int
+	indexCompletedAt time.Time
 	indexPollCancel  context.CancelFunc
 	indexPollGen     uint64
 
@@ -151,12 +167,17 @@ func NewSearchController(cfg SearchConfig) *SearchController {
 	if pollInterval <= 0 {
 		pollInterval = defaultIndexPollInterval
 	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &SearchController{
 		dial:              cfg.Dial,
 		pageSize:          ps,
 		pathSep:           sep,
 		requestTimeout:    timeout,
 		indexPollInterval: pollInterval,
+		nowFn:             nowFn,
 		onChange:          cfg.OnChange,
 	}
 }
@@ -517,26 +538,33 @@ func (s *SearchController) Snapshot() SearchSnapshot {
 	copy(rowsCopy, s.rows)
 	warnCopy := make([]string, len(s.warnings))
 	copy(warnCopy, s.warnings)
+	volCopy := make([]ipc.VolumeScanStatus, len(s.indexVolumes))
+	copy(volCopy, s.indexVolumes)
 
 	return SearchSnapshot{
-		QueryText:    s.queryText,
-		Sort:         s.sort,
-		Desc:         s.desc,
-		SessionID:    s.sessionID,
-		Total:        s.total,
-		Retained:     s.retained,
-		Truncated:    s.truncated,
-		CostMicros:   s.costMicros,
-		Warnings:     warnCopy,
-		PageOffset:   s.pageOffset,
-		Rows:         rowsCopy,
-		Loading:      s.loading,
-		Disconnected: s.disconnected,
-		Error:        s.errMsg,
-		Indexing:     s.indexing,
-		IndexedNodes: s.indexedNodes,
-		IndexDone:    s.indexDone,
-		IndexError:   s.indexErr,
+		QueryText:        s.queryText,
+		Sort:             s.sort,
+		Desc:             s.desc,
+		SessionID:        s.sessionID,
+		Total:            s.total,
+		Retained:         s.retained,
+		Truncated:        s.truncated,
+		CostMicros:       s.costMicros,
+		Warnings:         warnCopy,
+		PageOffset:       s.pageOffset,
+		Rows:             rowsCopy,
+		Loading:          s.loading,
+		Disconnected:     s.disconnected,
+		Error:            s.errMsg,
+		Indexing:         s.indexing,
+		IndexedNodes:     s.indexedNodes,
+		IndexDone:        s.indexDone,
+		IndexError:       s.indexErr,
+		CurrentVolume:    s.indexVolume,
+		Volumes:          volCopy,
+		ElapsedMS:        s.indexElapsedMS,
+		Workers:          s.indexWorkers,
+		IndexCompletedAt: s.indexCompletedAt,
 	}
 }
 
@@ -571,8 +599,16 @@ func (s *SearchController) RefreshIndexStatus() {
 		defer cancel()
 		client, err := s.ensureClient(ctx)
 		if err != nil {
-			// The tray host may still be starting the daemon; keep polling so
-			// progress appears as soon as it answers.
+			// The tray host may still be starting the daemon: report the
+			// unreachable state honestly and keep polling so progress appears
+			// as soon as it answers.
+			s.mu.Lock()
+			if !s.closed {
+				s.disconnected = true
+				s.errMsg = "未连接到本地 Daemon"
+			}
+			s.mu.Unlock()
+			s.notify()
 			s.startIndexPolling()
 			return
 		}
@@ -699,8 +735,14 @@ func (s *SearchController) applyIndexStatus(st ipc.IndexStatus, gen uint64) {
 	s.indexedNodes = st.IndexedNodes
 	s.indexDone = st.Done
 	s.indexErr = st.LastError
+	s.indexVolume = st.CurrentVolume
+	s.indexVolumes = append(s.indexVolumes[:0], st.Volumes...)
+	s.indexElapsedMS = st.ElapsedMS
+	s.indexWorkers = st.Workers
 	if st.Scanning {
 		s.indexWasScanning = true
+	} else if wasScanning && st.Done && s.indexCompletedAt.IsZero() {
+		s.indexCompletedAt = s.nowFn()
 	}
 	// A successful admin reply proves the daemon is reachable now.
 	s.disconnected = false
