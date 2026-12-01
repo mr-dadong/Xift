@@ -8,27 +8,48 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Windows thread background-mode pseudo-priority values. Passing either to
+// SetThreadPriority (in place of a THREAD_PRIORITY_* level) is the documented way
+// to put a thread into resource-throttled background mode, which lowers both CPU
+// and IO scheduling priority so a background scanner yields to foreground work.
+// THREAD_MODE_BACKGROUND_END restores the priority the thread had on entry.
 const (
-	// threadPriorityBelowNormal matches Win32 THREAD_PRIORITY_BELOW_NORMAL (-1).
-	threadPriorityBelowNormal = ^uintptr(0) // int32(-1)
-	threadPriorityErrorReturn = 0x7FFFFFFF
+	threadModeBackgroundBegin uint32 = 0x00010000
+	threadModeBackgroundEnd   uint32 = 0x00020000
 )
 
 var (
 	modKernel32Priority   = windows.NewLazySystemDLL("kernel32.dll")
-	procGetThreadPriority = modKernel32Priority.NewProc("GetThreadPriority")
 	procSetThreadPriority = modKernel32Priority.NewProc("SetThreadPriority")
+	realSetThreadPriority = setThreadPrioritySyscall
 )
 
-// SetLowPriorityThread locks the current goroutine to its OS thread and lowers its
-// Windows scheduling priority to THREAD_PRIORITY_BELOW_NORMAL.
-// Callers MUST invoke the returned restore function before exiting.
+// setThreadPriorityFn is the replaceable syscall seam. Production points it at
+// the real Win32 call; tests swap in a recorder.
+var setThreadPriorityFn = realSetThreadPriority
+
+// setThreadPrioritySyscall calls SetThreadPriority and converts a zero return
+// value into an error.
+func setThreadPrioritySyscall(thread uintptr, priority uint32) error {
+	r, _, err := procSetThreadPriority.Call(thread, uintptr(priority))
+	if r == 0 {
+		if err != nil && err != windows.ERROR_SUCCESS {
+			return err
+		}
+		return windows.ERROR_INVALID_PARAMETER
+	}
+	return nil
+}
+
+// SetLowPriorityThread locks the current goroutine to its OS thread and puts
+// that thread into Windows background mode (THREAD_MODE_BACKGROUND_BEGIN), which
+// lowers both CPU and IO priority so a scanning thread yields to foreground
+// interaction. Callers MUST invoke the returned restore function before exiting.
 func SetLowPriorityThread() (restore func()) {
 	runtime.LockOSThread()
 
-	thread := windows.CurrentThread()
-	prev, _, _ := procGetThreadPriority.Call(uintptr(thread))
-	_, _, _ = procSetThreadPriority.Call(uintptr(thread), threadPriorityBelowNormal)
+	thread := uintptr(windows.CurrentThread())
+	entered := setThreadPriorityFn(thread, threadModeBackgroundBegin) == nil
 
 	restored := false
 	return func() {
@@ -36,8 +57,8 @@ func SetLowPriorityThread() (restore func()) {
 			return
 		}
 		restored = true
-		if prev != threadPriorityErrorReturn {
-			_, _, _ = procSetThreadPriority.Call(uintptr(thread), prev)
+		if entered {
+			_ = setThreadPriorityFn(thread, threadModeBackgroundEnd)
 		}
 		runtime.UnlockOSThread()
 	}
