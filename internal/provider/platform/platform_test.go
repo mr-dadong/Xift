@@ -79,8 +79,10 @@ func TestScanSubtreeWithRoot(t *testing.T) {
 	if head.Flags&storage.FlagDir == 0 || head.NodeKey == 0 || head.ParentKey != head.NodeKey {
 		t.Fatalf("first record = %+v, want self-parented root directory", head)
 	}
-	if head.Name != filepath.Base(root) {
-		t.Fatalf("root name = %q, want %q", head.Name, filepath.Base(root))
+	// The root name follows the volume-root contract, not filepath.Base: a POSIX
+	// mount point keeps its whole path so rebuilt paths keep the prefix.
+	if want := provider.VolumeRootNodeName(root); head.Name != want {
+		t.Fatalf("root name = %q, want %q", head.Name, want)
 	}
 
 	dirs := map[uint64]bool{}
