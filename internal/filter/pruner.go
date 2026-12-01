@@ -11,6 +11,12 @@ type TopDownDecision struct {
 	Keep    bool   // Whether the node should be written to the index.
 	Descend bool   // For directories: whether traversal should descend into children.
 	Flags   uint16 // FlagDir / FlagFolded / FlagSystem bitmask aligned with storage.HotNode.Flags.
+	// FoldBoundary marks a folded directory kept descendable only so a deeper
+	// user whitelist can be reached. The scanner MUST treat this subtree as the
+	// fold it is: only ancestors of the whitelisted path descend further, every
+	// sibling stays a folded shell. Without it a single whitelist entry would
+	// un-fold the whole tree.
+	FoldBoundary bool
 }
 
 // Pass2Record is the lightweight input record evaluated in O(1) during Pass 2 of unordered MFT scans.
@@ -286,7 +292,7 @@ func (p *Pruner) EvalTopDownDir(volID uint16, dirKey uint64, name, relPath strin
 			if dirKey != 0 {
 				p.set.ClearFlags(volID, dirKey, DirFlagsPrunedMask)
 			}
-			return TopDownDecision{Keep: true, Descend: true, Flags: flags}
+			return TopDownDecision{Keep: true, Descend: true, Flags: flags, FoldBoundary: true}
 		}
 		df := DirFlagFoldedShell
 		flags := FlagDir | FlagFolded

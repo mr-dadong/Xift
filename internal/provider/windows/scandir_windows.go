@@ -30,6 +30,10 @@ type scanDirJob struct {
 	// so the stored timestamp matches the authoritative MFT value instead of a
 	// possibly-lagging directory-index entry.
 	self *pendingDirRecord
+	// foldBoundary marks a subtree that is folded but was opened only to reach a
+	// user whitelist deeper down. Inside it only ancestors of the whitelisted
+	// path may descend; every sibling is emitted as a folded shell.
+	foldBoundary bool
 }
 
 // pendingDirRecord is a directory record awaiting its authoritative timestamp.
@@ -292,8 +296,15 @@ func (p *Provider) processWindowsDir(
 				continue
 			}
 			flags := dec.Flags | extraFlags
+			descend := dec.Descend
+			if descend && job.foldBoundary && !p.pruner.Rules().IsKeepTarget(relPath) {
+				// A fold-boundary subtree is still folded: only the ancestor chain
+				// of a whitelisted path may continue, everything else is a shell.
+				descend = false
+				flags |= storage.FlagFolded
+			}
 			// Never descend into junctions / symlinks (reparse points) to prevent cycles.
-			if dec.Descend && !e.isReparse {
+			if descend && !e.isReparse {
 				// Defer the record to the child's own expansion: it then uses the
 				// authoritative handle timestamp, which keeps repeated scans of an
 				// unchanged tree byte-identical.
@@ -304,6 +315,7 @@ func (p *Provider) processWindowsDir(
 					depth:        job.depth + 1,
 					parentSystem: (dec.Flags & storage.FlagSystem) != 0,
 					ignoreStack:  job.ignoreStack.Clone(),
+					foldBoundary: job.foldBoundary || dec.FoldBoundary,
 					self: &pendingDirRecord{
 						key:       e.key,
 						parentKey: job.parentKey,
