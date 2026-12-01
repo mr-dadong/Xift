@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -60,6 +61,12 @@ func (f *fakeFileOpener) OpenFile(absPath string) error {
 	defer f.mu.Unlock()
 	f.opened = append(f.opened, absPath)
 	return nil
+}
+
+func (f *fakeFileOpener) revealed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.reveals...)
 }
 
 func (f *fakeFileOpener) RevealInFolder(absPath string) error {
@@ -135,10 +142,14 @@ func TestAppSwitchModePreservesQueryText(t *testing.T) {
 }
 
 func TestAppArrowNavigationAndFileActions(t *testing.T) {
+	// Reveal now validates that the parent directory exists, so the fixture uses
+	// a real temporary directory instead of a fabricated path.
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
 	rows := []ipc.ViewportRow{
-		{NodeID: 1, Name: "报告_1.pdf", Path: `C:\docs\报告_1.pdf`},
-		{NodeID: 2, Name: "报告_2.pdf", Path: `C:\docs\报告_2.pdf`},
-		{NodeID: 3, Name: "报告_3.pdf", Path: `C:\docs\报告_3.pdf`},
+		{NodeID: 1, Name: "报告_1.pdf", Path: path("报告_1.pdf")},
+		{NodeID: 2, Name: "报告_2.pdf", Path: path("报告_2.pdf")},
+		{NodeID: 3, Name: "报告_3.pdf", Path: path("报告_3.pdf")},
 	}
 	app, _, opener, _ := newTestAppWithRows(t, rows)
 
@@ -161,10 +172,10 @@ func TestAppArrowNavigationAndFileActions(t *testing.T) {
 		t.Fatalf("RevealSelected: %v", err)
 	}
 
-	if len(opener.opened) != 1 || opener.opened[0] != `C:\docs\报告_2.pdf` {
+	if len(opener.opened) != 1 || opener.opened[0] != rows[1].Path {
 		t.Fatalf("unexpected opened paths: %v", opener.opened)
 	}
-	if len(opener.reveals) != 1 || opener.reveals[0] != `C:\docs\报告_2.pdf` {
+	if len(opener.reveals) != 1 || opener.reveals[0] != rows[1].Path {
 		t.Fatalf("unexpected revealed paths: %v", opener.reveals)
 	}
 

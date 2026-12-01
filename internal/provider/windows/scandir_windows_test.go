@@ -267,3 +267,64 @@ func TestScanDirectoryTopDownSkipsIgnoredSubtree(t *testing.T) {
 		t.Fatalf("node_modules descendants leaked into the index: %v", names)
 	}
 }
+
+// TestScanRootNodeName asserts the volume root record carries a bare name so
+// path reconstruction never emits a doubled separator.
+//
+// Regression: filepath.Base(`D:\`) is `\`, so the old fallback
+// `rootName = cleanRoot` stored `D:\` (and `D:.` for the `D:` form), which made
+// every rebuilt path look like `D:\code\...` and broke explorer /select.
+func TestScanRootNodeName(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`D:\`, "D:"},
+		{`D:`, "D:"},
+		{`D:\`, "D:"},
+		{`d:\`, "D:"},
+		{`D:/`, "D:"},
+		{`D:\work`, "work"},
+		{`D:\code\github`, "github"},
+	}
+	for _, tc := range cases {
+		if got := volumeRootNodeName(tc.in); got != tc.want {
+			t.Errorf("volumeRootNodeName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestRootNameHasNoSeparator guards the contract itself: whatever a caller
+// passes, the stored root name must never carry a path separator or be a
+// relative-reference form like "." or "..".
+func TestRootNameHasNoSeparator(t *testing.T) {
+	for _, in := range []string{`C:\`, `C:`, `E:\`, `E:\Users`, `E:/Users`, `E:`} {
+		name := volumeRootNodeName(in)
+		if name == "" {
+			t.Errorf("volumeRootNodeName(%q) returned an empty name", in)
+			continue
+		}
+		if strings.ContainsAny(name, `\/`) {
+			t.Errorf("volumeRootNodeName(%q) = %q, must not contain a separator", in, name)
+		}
+		if name == "." || name == ".." {
+			t.Errorf("volumeRootNodeName(%q) = %q, must not be a relative reference", in, name)
+		}
+	}
+}
+
+// TestRootNameContract checks the scandir and MFT tiers agree on the root name
+// for the same drive, so the same machine never produces different paths
+// depending on which tier it happened to run.
+func TestRootNameContract(t *testing.T) {
+	for _, in := range []string{`C:\`, `D:`, `d:\`, `E:/`, `f:`} {
+		letter, ok := extractDriveLetterRoot(in)
+		if !ok {
+			t.Fatalf("extractDriveLetterRoot(%q) failed", in)
+		}
+		want := letter + ":" // mft_windows.go: rootName := driveLetter + ":"
+		if got := volumeRootNodeName(in); got != want {
+			t.Errorf("scandir root %q = %q, MFT root = %q; tiers must agree", in, got, want)
+		}
+	}
+}
