@@ -59,6 +59,13 @@ type scannedDirEntry struct {
 	metaOK    bool
 }
 
+// volumeRootNodeName is the Windows tier's view of provider.VolumeRootNodeName.
+// It is kept as a thin local alias so the scandir tests and call sites read in
+// the platform's own terms.
+func volumeRootNodeName(rootPath string) string {
+	return provider.VolumeRootNodeName(rootPath)
+}
+
 // scanDirectoryTopDown performs strictly read-only top-down early-stop scanning with Pruner,
 // skipping directory junctions/reparse points to prevent infinite cycles.
 //
@@ -84,10 +91,7 @@ func (p *Provider) scanDirectoryTopDown(
 		}
 	}
 
-	rootName := filepath.Base(cleanRoot)
-	if rootName == "" || rootName == "." || rootName == `\` {
-		rootName = cleanRoot
-	}
+	rootName := volumeRootNodeName(rootPath)
 	if emitRoot {
 		if err := writer.WriteRecord(provider.ScanRecord{
 			VolID:     vol.VolID,

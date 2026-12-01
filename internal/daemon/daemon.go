@@ -31,6 +31,9 @@ type Config struct {
 	FirstScan *FirstScanConfig
 	// OnL2Ready is optionally invoked once the content index is open.
 	OnL2Ready func(*L2Pipeline)
+	// OnHealError is optionally invoked when repairing persisted volume root
+	// names failed. The daemon keeps starting either way.
+	OnHealError func(error)
 	// OnReady is optionally invoked once the IPC listener is bound and accepting connections.
 	OnReady func(endpoint string)
 }
@@ -70,6 +73,15 @@ func Run(ctx context.Context, cfg Config) error {
 		if cfg.OnL2Ready != nil {
 			cfg.OnL2Ready(l2p)
 		}
+	}
+
+	// Heal persisted volume root names before anything reads a path: an index
+	// built by an older Windows build stored `D:\` as the root node name, which
+	// makes every rebuilt path carry a doubled separator. Renaming in place
+	// keeps the node graph intact, so no rescan is needed. A failure only logs;
+	// it must never keep the daemon from serving.
+	if err := healVolumeRootNamesAtStartup(store); err != nil && cfg.OnHealError != nil {
+		cfg.OnHealError(err)
 	}
 
 	// Decide and start the first scan before live watch: the trigger reads the

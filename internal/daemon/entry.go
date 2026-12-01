@@ -68,6 +68,10 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
 		return 1
 	}
+	// A failed root-name heal is reported, not fatal: the index still serves.
+	cfg.OnHealError = func(err error) {
+		fmt.Fprintf(stderr, "xift daemon: index root name heal: %v\n", err)
+	}
 	if err := runDaemon(ctx, cfg); err != nil {
 		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
 		return 1
