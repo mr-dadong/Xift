@@ -35,6 +35,9 @@ type VolumeWatchStatus struct {
 type WatchStatus struct {
 	Enabled bool                `json:"enabled"`
 	Volumes []VolumeWatchStatus `json:"volumes"`
+	// UnresolvedPaths counts events whose volume-relative path could not be
+	// resolved, so content indexing skipped them. Optional: older daemons omit it.
+	UnresolvedPaths uint64 `json:"unresolved_paths,omitempty"`
 }
 
 // IndexStatus is the wire form of the daemon's first-scan progress.
