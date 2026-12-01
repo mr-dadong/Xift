@@ -109,10 +109,11 @@ func TestDispatchResolvesPathsBeforeSink(t *testing.T) {
 		t.Fatalf("ApplyBatch: %v", err)
 	}
 
+	rootPath, _ := pathFixtureVolume()
 	w := &liveWatch{
 		store:   store,
 		paths:   newEventPathResolver(store),
-		volByID: map[uint16]provider.VolumeInfo{1: {VolID: 1, RootPath: `C:\`, RootKey: 1}},
+		volByID: map[uint16]provider.VolumeInfo{1: {VolID: 1, RootPath: rootPath, RootKey: 1}},
 	}
 
 	events := []provider.FileEvent{

@@ -483,8 +483,10 @@ func TestLiveWatchRescanKeepsNestedDirectoryAttached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePath: %v (nested directory was detached)", err)
 	}
-	// Path is rooted at the indexed volume root ("vol") plus src/fresh.txt.
-	want := "vol/src/fresh.txt"
+	// The path is rooted at the volume's root name plus src/fresh.txt: the base
+	// name on Windows, the whole mount point on POSIX. What this pins is that the
+	// rescan re-attached the directory to its real parent instead of the volume root.
+	want := provider.VolumeRootNodeName(root) + "/src/fresh.txt"
 	if path != want {
 		t.Fatalf("path = %q, want %q", path, want)
 	}
