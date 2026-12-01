@@ -423,6 +423,28 @@ func (e *RuleEngine) HasPathRules() bool {
 	return len(s.userPathPrefixes) > 0 || len(s.userGlobs) > 0
 }
 
+// HasKeepRuleUnder reports whether an enabled user keep-rule targets a path
+// strictly beneath relPath. A folded directory that a user has whitelisted a
+// subtree of must stay descendable, otherwise the fold would make the
+// whitelist unreachable.
+//
+// Only exact path-prefix rules are inspected: a glob's prefix is not a literal
+// path, so treating it as one could invent a descent that matches nothing.
+func (e *RuleEngine) HasKeepRuleUnder(relPath string) bool {
+	if relPath == "" {
+		return false
+	}
+	s := e.snap.Load()
+	norm := normalizeRelPath(relPath, s.caseInsensitive)
+	for i := range s.userPathPrefixes {
+		r := &s.userPathPrefixes[i]
+		if r.action == ActionKeep && strings.HasPrefix(r.prefix, norm+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifyDir returns the governance action for a directory.
 // relPath should be volume-relative (e.g. "work/app/dist", without drive letter prefix).
 // depth == 1 represents a directory directly under a volume root (e.g. C:\Windows, /usr).

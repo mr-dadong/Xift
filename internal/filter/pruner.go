@@ -274,6 +274,20 @@ func (p *Pruner) EvalTopDownDir(volID uint16, dirKey uint64, name, relPath strin
 		}
 		return TopDownDecision{Keep: false, Descend: false}
 	case ActionFold:
+		// A folded directory normally stops the walk. If a user whitelist targets
+		// a path strictly beneath it, the shell must stay descendable or the
+		// whitelist could never be reached; its children are re-evaluated on
+		// their own, so only the whitelisted subtree survives.
+		if relPath != "" && p.rules.HasKeepRuleUnder(relPath) {
+			flags := FlagDir | FlagFolded
+			if parentSystem {
+				flags |= FlagSystem
+			}
+			if dirKey != 0 {
+				p.set.ClearFlags(volID, dirKey, DirFlagsPrunedMask)
+			}
+			return TopDownDecision{Keep: true, Descend: true, Flags: flags}
+		}
 		df := DirFlagFoldedShell
 		flags := FlagDir | FlagFolded
 		if parentSystem {
