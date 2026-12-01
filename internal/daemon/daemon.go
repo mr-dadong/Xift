@@ -62,31 +62,12 @@ func Run(ctx context.Context, cfg Config) error {
 	defer store.Close()
 
 	// The marker is what lets the next start tell "clean stop" from "killed",
-	// and what kind of cursor each volume left behind. Registering the stop
-	// closure here (after store.Close) makes it run after the watchers and
-	// before the engine closes, which is the only window where the marker can
-	// truthfully say the last batch was applied.
+	// and what kind of cursor each volume left behind.
 	runPath := runStatePath(dataDir)
 	prev, prevErr := loadRunState(runPath)
 	prevUnusable := prevErr != nil && !errors.Is(prevErr, errNoRunState)
 	var runMark *runState
 	var watch *liveWatch
-	defer func() {
-		if watch != nil {
-			watch.Close()
-		}
-		if runMark == nil {
-			return
-		}
-		// Writing the marker after the watchers stop is what makes phase=clean
-		// mean "no batch was still in flight". Durability of the batches
-		// themselves is the WAL's job, not this file's.
-		if err := markRunStateClean(runPath, runMark, store.VolumeCursor, time.Now()); err != nil && cfg.OnHealError != nil {
-			// A marker we could not rewrite leaves phase=running, which the next
-			// start reads as "unproven" - the safe direction.
-			cfg.OnHealError(err)
-		}
-	}()
 
 	var l2p *L2Pipeline
 	if cfg.L2 != nil {
@@ -127,6 +108,25 @@ func Run(ctx context.Context, cfg Config) error {
 		first.start(ctx)
 		defer first.Close()
 	}
+
+	// Stop the watchers and record a clean stop before anything else is torn
+	// down. Order matters twice over: the watch fans batches out to L2, so it has
+	// to be gone before the pipeline closes, and phase=clean only means "no batch
+	// was still in flight" once the watchers have stopped. Durability of those
+	// batches is the WAL's job, not this file's.
+	defer func() {
+		if watch != nil {
+			watch.Close()
+		}
+		if runMark == nil {
+			return
+		}
+		if err := markRunStateClean(runPath, runMark, store.VolumeCursor, time.Now()); err != nil && cfg.OnHealError != nil {
+			// A marker we could not rewrite leaves phase=running, which the next
+			// start reads as "unproven" - the safe direction.
+			cfg.OnHealError(err)
+		}
+	}()
 
 	if cfg.Watch != nil {
 		plan, mark := prepareCatchUp(cfg.Watch, prev, prevUnusable, store, dataDir, time.Now(), cfg.OnHealError)
