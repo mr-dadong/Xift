@@ -122,10 +122,12 @@ type liveWatch struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu         sync.Mutex
-	states     map[uint16]*volumeWatchState
-	volByID    map[uint16]provider.VolumeInfo
-	plan       map[uint16]catchUpPlan
+	mu      sync.Mutex
+	states  map[uint16]*volumeWatchState
+	volByID map[uint16]provider.VolumeInfo
+	plan    map[uint16]catchUpPlan
+	// planMu guards plan, which a rebuild advances (see setResumeCursor).
+	planMu     sync.RWMutex
 	unresolved atomic.Uint64
 }
 
@@ -202,7 +204,7 @@ func (w *liveWatch) runVolume(vol provider.VolumeInfo, st *volumeWatchState) {
 		}
 		if errors.Is(err, provider.ErrCursorExpired) {
 			st.set(watchStateRebuilding, nil)
-			if rerr := w.rebuildVolume(w.ctx, vol, st); rerr == nil {
+			if rerr := w.compensateVolume(w.ctx, vol, st); rerr == nil {
 				st.mu.Lock()
 				st.Rebuilt++
 				st.mu.Unlock()
@@ -303,7 +305,7 @@ func (w *liveWatch) rescanDir(ctx context.Context, ev provider.FileEvent) error 
 	if dirKey == 0 || ev.OldPath == "" && dirKey == vol.RootKey {
 		// Degradation collapsed the whole volume; a full rebuild is the only
 		// correct answer and it already commits its own cursor.
-		return w.rebuildVolume(ctx, vol, w.state(ev.VolID))
+		return w.compensateVolume(ctx, vol, w.state(ev.VolID))
 	}
 
 	dirPath := ev.OldPath
@@ -456,44 +458,19 @@ func (w *liveWatch) deleteKeys(volID uint16, keys []uint64) error {
 	return nil
 }
 
-// rebuildVolume invalidates every row of vol, rescans it from scratch, and
-// commits the new journal cursor.
-func (w *liveWatch) rebuildVolume(ctx context.Context, vol provider.VolumeInfo, st *volumeWatchState) error {
-	if err := ctx.Err(); err != nil {
-		return err
+// setResumeCursor advances the volume's resume point after a rebuild. Without
+// this the next subscription would start from the cursor the journal already
+// rejected, and the rebuild would repeat for as long as the daemon runs.
+func (w *liveWatch) setResumeCursor(volID uint16, cursor uint64) {
+	if w.plan == nil {
+		return
 	}
-	var refs []storage.NodeKeyRef
-	snap := w.store.AcquireSnapshot()
-	snap.ForEachKey(func(volID uint16, nodeKey uint64, _ uint32) bool {
-		if volID == vol.VolID {
-			refs = append(refs, storage.NodeKeyRef{VolID: volID, NodeKey: nodeKey})
-		}
-		return true
-	})
-	snap.Release()
-
-	keys := make([]uint64, len(refs))
-	for i, ref := range refs {
-		keys[i] = ref.NodeKey
+	w.planMu.Lock()
+	if p, ok := w.plan[volID]; ok {
+		p.ResumeFrom = cursor
+		w.plan[volID] = p
 	}
-	if err := w.deleteKeys(vol.VolID, keys); err != nil {
-		return err
-	}
-
-	sw, err := provider.NewStorageSegmentWriter(w.store, vol)
-	if err != nil {
-		return err
-	}
-	cursor, err := w.cfg.Provider.FullScan(ctx, vol, sw)
-	if err != nil {
-		sw.Abort()
-		return err
-	}
-	if _, err := sw.Commit(cursor); err != nil {
-		return err
-	}
-	st.setCursor(cursor)
-	return nil
+	w.planMu.Unlock()
 }
 
 // sinceCursor returns the cursor to hand to provider.Watch.
@@ -503,7 +480,10 @@ func (w *liveWatch) rebuildVolume(ctx context.Context, vol provider.VolumeInfo, 
 // stored value is this process's own sequence number from a previous process.
 func (w *liveWatch) sinceCursor(volID uint16) uint64 {
 	if w.plan != nil {
-		return w.plan[volID].ResumeFrom
+		w.planMu.RLock()
+		resume := w.plan[volID].ResumeFrom
+		w.planMu.RUnlock()
+		return resume
 	}
 	if vc, ok := w.store.VolumeCursor(volID); ok {
 		return vc.Cursor
@@ -522,7 +502,7 @@ func (w *liveWatch) compensate(vol provider.VolumeInfo, st *volumeWatchState, re
 			return false
 		}
 		st.set(watchStateRebuilding, nil)
-		if err := w.rebuildVolume(w.ctx, vol, st); err == nil {
+		if err := w.compensateVolume(w.ctx, vol, st); err == nil {
 			st.finishCompensation()
 			return true
 		} else {

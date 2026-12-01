@@ -790,6 +790,37 @@ func (e *Engine) CommitSegment(meta SegmentMeta, cursor *VolumeCursor) error {
 	return nil
 }
 
+// SetVolumeCursor persists volID's journal cursor without adding a segment.
+//
+// A rebuild that folds rows in through ApplyBatch commits no segment, yet the new
+// position must survive a restart: otherwise the next start resumes from the
+// cursor the journal already rejected and rebuilds the volume again, every time.
+func (e *Engine) SetVolumeCursor(vc VolumeCursor) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return ErrClosed
+	}
+	if e.mem.EntryCount() > 0 {
+		if err := e.flushLocked(); err != nil {
+			return err
+		}
+	}
+	next := e.manifest.Clone()
+	next.SetVolumeCursor(vc)
+	next.WALGeneration++
+	if err := next.Save(filepath.Join(e.indexDir, "MANIFEST")); err != nil {
+		return err
+	}
+	e.manifest = next
+	e.writeGen++
+	if err := e.wal.Reset(next.WALGeneration); err != nil {
+		return err
+	}
+	e.noteWALReset()
+	return nil
+}
+
 // applyDeferredLocked applies batches queued while a dense build was active.
 // Batches that fail midway stay queued from the failing batch onward and are
 // retried by the next ApplyBatch; already-applied mutations are idempotent.
