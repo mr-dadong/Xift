@@ -184,6 +184,14 @@ func plainReplace(oldpath, newpath string) error {
 		return err
 	}
 
+	// A directory is not a file a replace may overwrite. Renaming it aside would
+	// delete it and publish the new file under its name - success reported for a
+	// destroyed directory. Refuse instead, on the same code path that would have
+	// moved it.
+	if fi, statErr := os.Lstat(newpath); statErr == nil && fi.IsDir() {
+		return fmt.Errorf("refuse to replace directory %q with a file", newpath)
+	}
+
 	// The target is in use: free its name, then publish under it.
 	aside := oldpath + ".aside"
 	if rerr := os.Rename(newpath, aside); rerr != nil {
