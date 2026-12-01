@@ -203,10 +203,10 @@ func (p *Provider) scanTopDownBulk(
 	cache.Put(cleanRoot, CachedNode{NodeKey: rootKey, ParentKey: rootKey, IsDir: true})
 
 	if emitRoot {
-		rootName := path.Base(cleanRoot)
-		if cleanRoot == "/" {
-			rootName = "/"
-		}
+		// The root name is the whole mount point on POSIX: rebuilding joins the
+		// names as-is, so keeping only the last element would drop the prefix of
+		// every path below it.
+		rootName := provider.VolumeRootNodeName(cleanRoot)
 		if err := writer.WriteRecord(provider.ScanRecord{
 			VolID:     vol.VolID,
 			NodeKey:   rootKey,

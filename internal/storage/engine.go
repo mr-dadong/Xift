@@ -1837,6 +1837,14 @@ func (e *Engine) VolumeCursor(volID uint16) (VolumeCursor, bool) {
 	return e.manifest.GetVolumeCursor(volID)
 }
 
+// VolumeCursors returns every volume's persisted cursor, sorted by VolID.
+// Callers use it to address per-volume nodes without walking the node set.
+func (e *Engine) VolumeCursors() []VolumeCursor {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return slices.Clone(e.manifest.Volumes)
+}
+
 // ActiveTier reports the tier the engine currently operates in: Tier2LSM once
 // the engine has latched Tier 2 or mounted any Tier 2 segment, else Tier1Mmap.
 func (e *Engine) ActiveTier() StorageTier {

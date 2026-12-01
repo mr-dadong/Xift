@@ -144,3 +144,22 @@ func TestRegressionC6RealAPFSInodesPreservedAcrossDeleteAndRename(t *testing.T) 
 		t.Fatalf("delete event = %+v, want NodeKey=1002 ParentKey=500", events[1])
 	}
 }
+
+// TestDarwinRootNodeNameContract pins the same POSIX root-name contract as the
+// Linux tier: a nested mount point stores its last path element and only "/"
+// keeps itself, so path reconstruction never emits "//".
+func TestDarwinRootNodeNameContract(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"/", "/"},
+		{"/Users/xu", "/Users/xu"},
+		{"/System/Volumes/Data", "/System/Volumes/Data"},
+	}
+	for _, tc := range cases {
+		if got := provider.VolumeRootNodeName(tc.in); got != tc.want {
+			t.Errorf("root name for %q = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

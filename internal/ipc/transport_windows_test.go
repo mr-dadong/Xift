@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -321,4 +322,51 @@ func TestWindowsConcurrentIOAndCloseCancelsBlockedRead(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("blocked Read was not interrupted by Close")
 	}
+}
+
+// TestDialRetriesWhenServerInstanceVanishes pins the retry path for a server
+// instance that disappears between CreateFile and the identity check.
+//
+// The window is far too narrow to hit reliably on demand, so the failure is
+// injected at the identity seam: the dial must retry the next instance rather
+// than report a peer identity failure for an instance that simply went away.
+// Without the retry this is what the race detector surfaced in
+// TestWindowsSameUserRoundTripAndPeerVerifier.
+func TestDialRetriesWhenServerInstanceVanishes(t *testing.T) {
+	ep := uniqueTestPipeName(t)
+	ln, err := listenWithOptions(ListenOptions{Endpoint: ep})
+	if err != nil {
+		t.Fatalf("listenWithOptions: %v", err)
+	}
+	defer ln.Close()
+
+	// Refuse the identity check until a live instance is available, exactly as
+	// a vanishing instance does.
+	var calls int32
+	orig := getNamedPipeServerPID
+	getNamedPipeServerPID = func(pipe windows.Handle) (uint32, error) {
+		if atomic.AddInt32(&calls, 1) <= 3 {
+			return 0, windows.ERROR_NO_DATA
+		}
+		return orig(pipe)
+	}
+	defer func() { getNamedPipeServerPID = orig }()
+
+	go func() {
+		for i := 0; i < 8; i++ {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := DialTransport(ctx, ep)
+	if err != nil {
+		t.Fatalf("dial gave up after %d identity failures: %v", atomic.LoadInt32(&calls), err)
+	}
+	_ = conn.Close()
 }

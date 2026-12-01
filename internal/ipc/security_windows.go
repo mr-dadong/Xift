@@ -15,6 +15,18 @@ var (
 	procGetNamedPipeServerProcessId = modKernel32Pipe.NewProc("GetNamedPipeServerProcessId")
 )
 
+// getNamedPipeServerPID is the seam tests use to reproduce the narrow window
+// where a server instance vanishes between CreateFile and the identity check.
+// Production always calls the real API.
+var getNamedPipeServerPID = func(pipe windows.Handle) (uint32, error) {
+	var pid uint32
+	r1, _, e1 := procGetNamedPipeServerProcessId.Call(uintptr(pipe), uintptr(unsafe.Pointer(&pid)))
+	if r1 == 0 {
+		return 0, e1
+	}
+	return pid, nil
+}
+
 func currentProcessUserSID() (string, error) {
 	var tok windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &tok); err != nil {
@@ -59,10 +71,9 @@ func namedPipeClientSID(pipe windows.Handle) (string, error) {
 }
 
 func namedPipeServerSID(pipe windows.Handle) (string, error) {
-	var pid uint32
-	r1, _, e1 := procGetNamedPipeServerProcessId.Call(uintptr(pipe), uintptr(unsafe.Pointer(&pid)))
-	if r1 == 0 {
-		return "", fmt.Errorf("ipc: GetNamedPipeServerProcessId: %w", e1)
+	pid, err := getNamedPipeServerPID(pipe)
+	if err != nil {
+		return "", fmt.Errorf("ipc: GetNamedPipeServerProcessId: %w", err)
 	}
 	return processUserSID(pid)
 }
