@@ -85,6 +85,12 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 				fmt.Fprintf(stderr, "xift index: resolve %q: %v\n", rawTarget, err)
 				return 1
 			}
+			// Each target is scanned as its own volume rooted at absPath; the
+			// index's own data dir lives inside some of those roots.
+			if err := installSelfDataDirRulesForCLI(pruner.Rules(), dataDir, map[uint16]string{uint16(idx + 1): absPath}); err != nil {
+				fmt.Fprintf(stderr, "xift index: %v\n", err)
+				return 1
+			}
 			n, err := indexDirectoryTree(ctx, store, pruner, uint16(idx+1), absPath)
 			if err != nil {
 				fmt.Fprintf(stderr, "xift index: scan %q: %v\n", absPath, err)
@@ -102,6 +108,14 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		vols, err := prov.EnumerateVolumes(ctx)
 		if err != nil {
 			fmt.Fprintf(stderr, "xift index: enumerate volumes: %v\n", err)
+			return 1
+		}
+		roots := make(map[uint16]string, len(vols))
+		for _, vol := range vols {
+			roots[vol.VolID] = vol.RootPath
+		}
+		if err := installSelfDataDirRulesForCLI(pruner.Rules(), dataDir, roots); err != nil {
+			fmt.Fprintf(stderr, "xift index: %v\n", err)
 			return 1
 		}
 		for _, vol := range vols {
@@ -294,4 +308,23 @@ func indexDirectoryTree(ctx context.Context, store *storage.Engine, pruner *filt
 	}
 	committed = true
 	return meta.NodeCount, nil
+}
+
+// installSelfDataDirRulesForCLI adds the hard-exclusion rule for the index's own
+// data directory to rules, expressed as a prefix below each enumerated volume
+// root. The rule stays in memory: rules.json belongs to the user.
+func installSelfDataDirRulesForCLI(rules *filter.RuleEngine, dataDir string, volRoots map[uint16]string) error {
+	if rules == nil {
+		return nil
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		abs = dataDir
+	}
+	for _, rule := range filter.SelfDataDirRules(abs, volRoots) {
+		if err := rules.AddUserRule(rule); err != nil {
+			return fmt.Errorf("install self data dir rule: %w", err)
+		}
+	}
+	return nil
 }
