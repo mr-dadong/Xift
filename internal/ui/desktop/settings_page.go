@@ -1,9 +1,12 @@
 package desktop
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 	"github.com/mr-dadong/Xift/internal/version"
@@ -224,10 +227,19 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 		state = "已完成"
 	}
 	renderSettingsField(c, "索引状态", state, pal)
-	if snap.Indexing {
-		renderSettingsField(c, "已索引", formatCount(snap.IndexedNodes), pal)
+	if snap.IndexedNodes > 0 || snap.IndexDone {
+		renderSettingsField(c, "已索引", formatCount(snap.IndexedNodes)+" 项", pal)
 	} else {
 		renderSettingsField(c, "已索引", "暂无", pal)
+	}
+	if snap.ElapsedMS > 0 {
+		renderSettingsField(c, "上次扫描", formatElapsedSeconds(snap.ElapsedMS), pal)
+	}
+	if snap.Workers > 0 {
+		renderSettingsField(c, "后台并发", strconv.Itoa(snap.Workers), pal)
+	}
+	if len(snap.Volumes) > 0 {
+		renderSettingsField(c, "扫描卷", formatVolumeScans(snap.Volumes), pal)
 	}
 	if snap.Disconnected || snap.Total == 0 {
 		renderSettingsField(c, "命中统计", "暂无", pal)
@@ -282,4 +294,27 @@ func orDash(s string) string {
 		return "（无）"
 	}
 	return s
+}
+
+// formatElapsedSeconds renders a scan duration with one decimal for the
+// settings diagnostics.
+func formatElapsedSeconds(ms int64) string {
+	return fmt.Sprintf("%.1f 秒", float64(ms)/1000.0)
+}
+
+// formatVolumeScans renders per-volume scan mode and reason codes.
+func formatVolumeScans(vols []ipc.VolumeScanStatus) string {
+	parts := make([]string, 0, len(vols))
+	for _, v := range vols {
+		name := strings.TrimRight(v.Root, `\/:`)
+		if name == "" {
+			name = v.Root
+		}
+		part := name + ": " + v.Mode
+		if v.Reason != "" {
+			part += " (" + v.Reason + ")"
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, " | ")
 }

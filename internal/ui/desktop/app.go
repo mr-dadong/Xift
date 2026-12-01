@@ -28,6 +28,7 @@ type AppConfig struct {
 	Opener         FileOpener
 	Dial           DialFunc
 	Clock          Clock
+	Now            func() time.Time
 	IdleDelay      time.Duration
 	PageSize       uint16
 	PathSep        byte
@@ -82,6 +83,36 @@ type App struct {
 	hotkeyBinder     HotkeyBinder
 	hotkeyRequester  SetHotkeyRequester
 	themeRequester   func(mode string)
+
+	// One-shot index completion announcement state, owned by the render thread.
+	nowFn             func() time.Time
+	indexAnnounceSeen time.Time
+	indexAnnounceTill time.Time
+}
+
+// indexAnnounceDuration is how long the one-shot completion announcement stays
+// visible before the persistent anchor is the only remaining signal.
+const indexAnnounceDuration = 4 * time.Second
+
+// syncIndexAnnouncement arms the one-shot completion announcement the first
+// time this process observes a completion transition. Re-showing the window
+// never re-arms it; a completion without a retained query only switches to the
+// ready empty state.
+func (a *App) syncIndexAnnouncement(snap SearchSnapshot) {
+	if snap.IndexCompletedAt.IsZero() || snap.IndexCompletedAt.Equal(a.indexAnnounceSeen) {
+		return
+	}
+	a.indexAnnounceSeen = snap.IndexCompletedAt
+	if snap.QueryText == "" {
+		return
+	}
+	until := snap.IndexCompletedAt.Add(indexAnnounceDuration)
+	a.indexAnnounceTill = until
+	if a.host != nil {
+		if d := until.Sub(a.nowFn()); d > 0 {
+			time.AfterFunc(d, a.host.Invalidate)
+		}
+	}
 }
 
 // SettingsView describes the settings page state for rendering and testing.
@@ -95,9 +126,14 @@ type SettingsView struct {
 
 // NewApp constructs the single-window desktop application controller.
 func NewApp(cfg AppConfig) *App {
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	a := &App{
 		host:           cfg.Host,
 		opener:         cfg.Opener,
+		nowFn:          nowFn,
 		sortOrder:      uint8(query.SortByRelevance),
 		selectedIdx:    -1,
 		lastVisFirst:   -1,
@@ -124,6 +160,7 @@ func NewApp(cfg AppConfig) *App {
 		Dial:     cfg.Dial,
 		PageSize: cfg.PageSize,
 		PathSep:  cfg.PathSep,
+		Now:      nowFn,
 		OnChange: func() {
 			a.syncPreviewForSelection()
 			invalidate()
