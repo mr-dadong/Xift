@@ -1,6 +1,4 @@
-//go:build windows
-
-package windows
+package provider
 
 import (
 	"runtime"

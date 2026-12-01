@@ -47,6 +47,11 @@ type IndexStatus struct {
 	// Volumes reports the probed collection tier per volume. It is an additive
 	// optional field: older clients ignore it and older daemons omit it.
 	Volumes []VolumeScanStatus `json:"volumes,omitempty"`
+	// Workers is the scan concurrency in use; ElapsedMS is the wall time of the
+	// scan so far (running) or in total (done). Both are additive optional
+	// fields with the same compatibility rule as Volumes.
+	Workers   int   `json:"workers,omitempty"`
+	ElapsedMS int64 `json:"elapsed_ms,omitempty"`
 }
 
 // VolumeScanStatus is the collection tier chosen for one volume, plus the
