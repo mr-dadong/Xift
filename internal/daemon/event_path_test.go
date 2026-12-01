@@ -13,8 +13,8 @@ import (
 // only exist on Windows; elsewhere the same scenario uses the POSIX root, because
 // what stripRoot removes is the root *name*, not a platform-specific path form.
 func pathFixtureVolume() (rootPath, rootName string) {
-	if filepath.VolumeName(`C://`) != "" {
-		return `C://`, "C:"
+	if filepath.VolumeName(`C:\`) != "" {
+		return `C:\`, "C:"
 	}
 	return "/", "/"
 }
@@ -59,7 +59,8 @@ func TestResolveEventPathUSNShape(t *testing.T) {
 	defer store.Close()
 	seedPathIndex(t, store)
 
-	vol := provider.VolumeInfo{VolID: 1, RootPath: `C:\`, RootKey: 1}
+	rootPath, _ := pathFixtureVolume()
+	vol := provider.VolumeInfo{VolID: 1, RootPath: rootPath, RootKey: 1}
 	r := newEventPathResolver(store)
 	r.begin()
 	defer r.end()
@@ -85,7 +86,8 @@ func TestResolveEventPathKeepsExisting(t *testing.T) {
 	defer store.Close()
 	seedPathIndex(t, store)
 
-	vol := provider.VolumeInfo{VolID: 1, RootPath: `C:\`, RootKey: 1}
+	rootPath, _ := pathFixtureVolume()
+	vol := provider.VolumeInfo{VolID: 1, RootPath: rootPath, RootKey: 1}
 	r := newEventPathResolver(store)
 	r.begin()
 	defer r.end()
@@ -113,7 +115,8 @@ func TestResolveEventPathUnknownParent(t *testing.T) {
 	defer store.Close()
 	seedPathIndex(t, store)
 
-	vol := provider.VolumeInfo{VolID: 1, RootPath: `C:\`, RootKey: 1}
+	rootPath, _ := pathFixtureVolume()
+	vol := provider.VolumeInfo{VolID: 1, RootPath: rootPath, RootKey: 1}
 	r := newEventPathResolver(store)
 	r.begin()
 	defer r.end()
@@ -143,7 +146,8 @@ func TestResolveEventPathDeleteBeforeTombstone(t *testing.T) {
 		t.Fatalf("ApplyBatch: %v", err)
 	}
 
-	vol := provider.VolumeInfo{VolID: 1, RootPath: `C:\`, RootKey: 1}
+	rootPath, _ := pathFixtureVolume()
+	vol := provider.VolumeInfo{VolID: 1, RootPath: rootPath, RootKey: 1}
 	r := newEventPathResolver(store)
 	r.begin()
 	defer r.end()
@@ -181,7 +185,8 @@ func TestResolveEventPathRenameTarget(t *testing.T) {
 	defer store.Close()
 	seedPathIndex(t, store)
 
-	vol := provider.VolumeInfo{VolID: 1, RootPath: `C:\`, RootKey: 1}
+	rootPath, _ := pathFixtureVolume()
+	vol := provider.VolumeInfo{VolID: 1, RootPath: rootPath, RootKey: 1}
 	r := newEventPathResolver(store)
 	r.begin()
 	defer r.end()
