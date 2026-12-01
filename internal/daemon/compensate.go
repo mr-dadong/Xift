@@ -1,0 +1,158 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sort"
+
+	"github.com/mr-dadong/Xift/internal/provider"
+	"github.com/mr-dadong/Xift/internal/storage"
+)
+
+// compensateBatch is how many scanned records are folded into the index per
+// engine write. Large enough to amortize the write lock, small enough that a
+// scan of a million nodes never holds a big mutation slice.
+const compensateBatch = 4096
+
+// compensateVolume brings one volume's index back in line with the disk without
+// ever making the volume look empty.
+//
+// The previous implementation tombstoned every row first and rescanned, which on
+// a real index left the volume invisible for tens of seconds (measured: 45s on a
+// 415k-node volume). Now the scan is streamed into the index as upserts -
+// ApplyBatch reuses the node id of an existing key - and only the keys that
+// existed before the scan but were not seen by it get tombstoned afterwards.
+//
+// The deletion set is "keys live before the scan minus keys the scan saw", not
+// "keys live now minus seen": a file created while the scan was running is
+// written by the live watch and is not in the pre-scan set, so it can never be
+// mistaken for a ghost.
+func (w *liveWatch) compensateVolume(ctx context.Context, vol provider.VolumeInfo, st *volumeWatchState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	before := w.liveKeys(vol.VolID)
+
+	var seen []uint64
+	batch := make([]storage.Mutation, 0, compensateBatch)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := w.store.ApplyBatch(batch); err != nil {
+			return err
+		}
+		batch = batch[:0]
+		return nil
+	}
+
+	writer := provider.SegmentWriterFunc(func(rec provider.ScanRecord) error {
+		seen = append(seen, rec.NodeKey)
+		batch = append(batch, recordMutation(vol.VolID, rec))
+		if len(batch) >= compensateBatch {
+			return flush()
+		}
+		return nil
+	})
+
+	cursor, err := w.cfg.Provider.FullScan(ctx, vol, writer)
+	if err != nil {
+		// Nothing is tombstoned: the volume keeps its previous (complete) rows
+		// and the caller retries.
+		return err
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	if len(seen) == 0 {
+		// A full scan always emits at least the volume root. No records at all
+		// means the provider failed silently; deleting the volume's rows on that
+		// evidence would be the worst possible response.
+		return fmt.Errorf("daemon: volume %d scan returned no records; refusing to tombstone", vol.VolID)
+	}
+	if err := w.tombstoneUnseen(vol.VolID, vol.RootKey, before, seen); err != nil {
+		return err
+	}
+	st.setCursor(cursor)
+	// A rebuilt volume must not be re-subscribed from the cursor the journal just
+	// rejected, or the rebuild would repeat - this run and every later one. Zero
+	// is skipped: on platforms without a journal FullScan returns 0 and writing
+	// it would only reset a cursor that has no meaning there.
+	if cursor != 0 {
+		if err := w.store.SetVolumeCursor(storage.VolumeCursor{
+			VolID:    vol.VolID,
+			Cursor:   cursor,
+			RootPath: vol.RootPath,
+		}); err != nil {
+			return err
+		}
+	}
+	w.setResumeCursor(vol.VolID, cursor)
+	return nil
+}
+
+// liveKeys returns every node key currently indexed for volID.
+func (w *liveWatch) liveKeys(volID uint16) []uint64 {
+	snap := w.store.AcquireSnapshot()
+	defer snap.Release()
+	keys := make([]uint64, 0, 1024)
+	snap.ForEachKey(func(v uint16, nodeKey uint64, _ uint32) bool {
+		if v == volID {
+			keys = append(keys, nodeKey)
+		}
+		return true
+	})
+	return keys
+}
+
+// tombstoneUnseen removes the keys that were live before the scan but absent from
+// what the scan observed - the entries that no longer exist on disk.
+func (w *liveWatch) tombstoneUnseen(volID uint16, rootKey uint64, before, seen []uint64) error {
+	if len(before) == 0 {
+		return nil
+	}
+	if len(seen) > 0 {
+		sort.Slice(seen, func(i, j int) bool { return seen[i] < seen[j] })
+		seen = slices.Compact(seen)
+	}
+	ghosts := make([]uint64, 0, 64)
+	for _, key := range before {
+		if key == rootKey {
+			// The volume root is the anchor every path rebuilds from; it is never
+			// a ghost, even if a provider omits it from the scan stream.
+			continue
+		}
+		if _, found := slices.BinarySearch(seen, key); !found {
+			ghosts = append(ghosts, key)
+		}
+	}
+	if len(ghosts) == 0 {
+		return nil
+	}
+	return w.deleteKeys(volID, ghosts)
+}
+
+// recordMutation converts one scanned record into the upsert that folds it into
+// the index.
+func recordMutation(volID uint16, rec provider.ScanRecord) storage.Mutation {
+	flags := rec.Flags
+	if storage.HasNonASCII(rec.Name) {
+		flags |= storage.FlagNonASCII
+	}
+	size := rec.Size
+	if size < 0 {
+		size = 0
+	}
+	return storage.Mutation{
+		Op:        storage.OpCreate,
+		VolID:     volID,
+		NodeKey:   rec.NodeKey,
+		ParentKey: rec.ParentKey,
+		Name:      rec.Name,
+		Flags:     flags,
+		Size:      size,
+		ModTime:   rec.ModTime,
+	}
+}
