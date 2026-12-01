@@ -162,6 +162,25 @@ func (b *QueryBackend) Admin(ctx context.Context, op string, payload []byte) ([]
 		}
 		return json.Marshal(b.watch.WatchStatus())
 
+	case "wal.status":
+		if b.store == nil {
+			return nil, &RPCError{Code: ErrInternal, Message: "storage engine unavailable"}
+		}
+		// The error field is additive: older clients read only the two counters.
+		var rotateErr string
+		if err := b.store.WALRotateError(); err != nil {
+			rotateErr = err.Error()
+		}
+		return json.Marshal(struct {
+			WALBytes     int64  `json:"wal_bytes"`
+			WALRotations uint64 `json:"wal_rotations"`
+			WALError     string `json:"wal_error,omitempty"`
+		}{
+			WALBytes:     b.store.WALBytes(),
+			WALRotations: b.store.WALRotations(),
+			WALError:     rotateErr,
+		})
+
 	case "snapshot.list":
 		if b.store == nil {
 			return nil, &RPCError{Code: ErrInternal, Message: "storage engine unavailable"}

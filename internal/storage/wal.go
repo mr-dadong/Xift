@@ -27,6 +27,9 @@ type WAL struct {
 	generation  uint64
 	syncOnWrite bool
 	scratch     []byte
+	// size is the log's current length, maintained in memory so the write path
+	// can check the rotation watermark without a syscall per batch.
+	size int64
 }
 
 func makeWALHeader(gen uint64) [walFileHdrSize]byte {
@@ -73,6 +76,7 @@ func OpenWAL(path string, expectedGen uint64, syncOnWrite bool) (*WAL, []Mutatio
 			return nil, nil, 0, err
 		}
 		w.file = f
+		w.size = walFileHdrSize
 		return w, nil, 0, nil
 	}
 
@@ -97,6 +101,7 @@ func OpenWAL(path string, expectedGen uint64, syncOnWrite bool) (*WAL, []Mutatio
 			return nil, nil, 0, err
 		}
 		w.file = f
+		w.size = walFileHdrSize
 		return w, nil, 0, nil
 	}
 	if fileGen > expectedGen {
@@ -173,6 +178,7 @@ func OpenWAL(path string, expectedGen uint64, syncOnWrite bool) (*WAL, []Mutatio
 		return nil, nil, 0, fmt.Errorf("seek wal end: %w", err)
 	}
 	w.file = f
+	w.size = int64(off)
 	return w, muts, truncatedBytes, nil
 }
 
@@ -215,6 +221,16 @@ func (w *WAL) Generation() uint64 {
 	return w.generation
 }
 
+// Bytes reports the log's current on-disk length in bytes. The append-only file
+// is never preallocated, so the value tracked across appends and resets is the
+// file size. Callers must hold the owning engine's lock while a rotation may run.
+func (w *WAL) Bytes() int64 {
+	if w == nil || w.file == nil {
+		return 0
+	}
+	return w.size
+}
+
 // AppendBatch encodes and writes all mutations as a single sequential write.
 // On partial write failure, the file is rolled back to its pre-write offset.
 func (w *WAL) AppendBatch(muts []Mutation) error {
@@ -253,9 +269,11 @@ func (w *WAL) AppendBatch(muts []Mutation) error {
 		if seekErr == nil {
 			_ = w.file.Truncate(startOff)
 			_, _ = w.file.Seek(startOff, io.SeekStart)
+			w.size = startOff
 		}
 		return fmt.Errorf("write wal batch: %w", err)
 	}
+	w.size = startOff + int64(len(buf))
 	if w.syncOnWrite {
 		if err := w.file.Sync(); err != nil {
 			return fmt.Errorf("sync wal batch: %w", err)
@@ -288,6 +306,7 @@ func (w *WAL) Reset(newGen uint64) error {
 		return fmt.Errorf("seek reset wal: %w", err)
 	}
 	w.file = f
+	w.size = walFileHdrSize
 	w.generation = newGen
 	if cap(w.scratch) > walMaxScratchCap {
 		w.scratch = nil

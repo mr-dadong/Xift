@@ -84,6 +84,13 @@ func Run(ctx context.Context, cfg Config) error {
 		cfg.OnHealError(err)
 	}
 
+	// An index built before the self-exclusion rule existed still lists the
+	// daemon's own data dir; clear it once so queries stop returning the index's
+	// internal files. A compliant index writes nothing.
+	if err := purgeSelfDataDirAtStartup(store, dataDir); err != nil && cfg.OnHealError != nil {
+		cfg.OnHealError(err)
+	}
+
 	// Decide and start the first scan before live watch: the trigger reads the
 	// engine's live count, and a watch batch landing in between could otherwise
 	// make the scan skip with an incomplete index.

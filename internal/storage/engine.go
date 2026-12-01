@@ -45,6 +45,15 @@ type Options struct {
 	// exceeds tier2CompactionSegmentThreshold. Operators can then run Compact
 	// or CompactOldest at a time of their choosing.
 	DisableBackgroundMaintenance bool
+	// WALRotateBytes is the wal.log byte watermark: once one applied batch pushes
+	// the log past it, the engine flushes the MemTable to a delta segment and
+	// resets the log. Zero or negative selects DefaultWALRotateBytes.
+	WALRotateBytes int64
+	// IdleWALRotateAfter flushes pending MemTable mutations once the engine has
+	// been write-idle this long, so a live index left alone does not keep
+	// unbounded replay work for the next cold start. Zero or negative selects
+	// DefaultIdleWALRotateAfter.
+	IdleWALRotateAfter time.Duration
 }
 
 // OpenStats reports diagnostic metrics collected during Engine cold start.
@@ -91,7 +100,33 @@ type Engine struct {
 	maintenanceActive atomic.Bool
 	backgroundWork    sync.WaitGroup
 	closeDone         chan struct{}
+
+	// lastWriteAt is the UnixNano of the last applied batch, read by the idle
+	// rotation worker to decide whether anything has been left unflushed.
+	lastWriteAt atomic.Int64
+	// walRotations counts completed WAL resets, for status reporting.
+	walRotations atomic.Uint64
+	// walRotateErr keeps the most recent rotation failure (nil after success),
+	// so a failed background flush is observable without failing writes.
+	walRotateErr atomic.Pointer[error]
+	// idleStop/idleDone drive the idle rotation worker lifetime.
+	idleStop chan struct{}
+	idleDone chan struct{}
 }
+
+// WAL rotation policy.
+const (
+	// DefaultWALRotateBytes bounds wal.log at 16 MiB of pending mutations. The
+	// daemon's own writes are excluded from the index, which leaves real user
+	// activity as the only source; this still caps replay work after a long run.
+	DefaultWALRotateBytes int64 = 16 << 20
+	// DefaultIdleWALRotateAfter flushes a quiet index after 60 seconds.
+	DefaultIdleWALRotateAfter = 60 * time.Second
+	// idleRotateTick is how often the idle worker checks the deadline. It is a
+	// constant so the worker's steady-state cost is one timer wakeup per second
+	// and zero work while the MemTable is empty.
+	idleRotateTick = time.Second
+)
 
 // Tier 2 background maintenance policy.
 const (
@@ -311,6 +346,8 @@ func Open(dataDir string, opts Options) (*Engine, error) {
 		mem:        NewMemTable(max(len(replayed), 64)),
 		blockCache: blockCache,
 		closeDone:  make(chan struct{}),
+		idleStop:   make(chan struct{}),
+		idleDone:   make(chan struct{}),
 	}
 	for _, sm := range manifest.Segments {
 		if sm.Tier2 {
@@ -358,7 +395,121 @@ func Open(dataDir string, opts Options) (*Engine, error) {
 		OrphanSegmentsRemoved: orphansRemoved,
 		OpenDuration:          time.Since(start),
 	}
+	e.lastWriteAt.Store(time.Now().UnixNano())
+	e.startIdleRotateWorker()
 	return e, nil
+}
+
+// startIdleRotateWorker runs the idle rotation loop. It exits on Close.
+func (e *Engine) startIdleRotateWorker() {
+	e.backgroundWork.Add(1)
+	go func() {
+		defer e.backgroundWork.Done()
+		defer close(e.idleDone)
+		ticker := time.NewTicker(idleRotateTick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-e.idleStop:
+				return
+			case <-ticker.C:
+				e.idleRotateOnce()
+			}
+		}
+	}()
+}
+
+// idleRotateOnce flushes and resets the log when the engine has pending MemTable
+// mutations and has been write-idle past the threshold.
+func (e *Engine) idleRotateOnce() {
+	now := time.Now().UnixNano()
+	if now-e.lastWriteAt.Load() < int64(e.idleRotateAfter()) {
+		return
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.denseBuildActive || e.wal == nil || e.mem.EntryCount() == 0 {
+		return
+	}
+	// Re-check under the lock: a write may have landed while the ticker fired.
+	if time.Now().UnixNano()-e.lastWriteAt.Load() < int64(e.idleRotateAfter()) {
+		return
+	}
+	if err := e.flushLocked(); err != nil {
+		// Left for the next tick: the WAL still holds every mutation.
+		e.walRotateErr.Store(&err)
+		return
+	}
+	e.walRotateErr.Store(nil)
+	e.lastWriteAt.Store(time.Now().UnixNano())
+}
+
+// walRotateBytes returns the effective WAL byte watermark.
+func (e *Engine) walRotateBytes() int64 {
+	if e.opts.WALRotateBytes > 0 {
+		return e.opts.WALRotateBytes
+	}
+	return DefaultWALRotateBytes
+}
+
+// idleRotateAfter returns the effective idle rotation threshold.
+func (e *Engine) idleRotateAfter() time.Duration {
+	if e.opts.IdleWALRotateAfter > 0 {
+		return e.opts.IdleWALRotateAfter
+	}
+	return DefaultIdleWALRotateAfter
+}
+
+// WALBytes reports wal.log's current on-disk length.
+//
+// The read stays under the lock: a rotation swaps the WAL's underlying file while
+// holding the write lock, so reading the handle outside it would race with Reset.
+func (e *Engine) WALBytes() int64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.wal == nil {
+		return 0
+	}
+	return e.wal.Bytes()
+}
+
+// WALRotations reports how many times the log was flushed and reset since Open.
+func (e *Engine) WALRotations() uint64 {
+	return e.walRotations.Load()
+}
+
+// WALRotateError reports the most recent failed WAL rotation, if any. A nil
+// result means the last attempt either succeeded or was never needed.
+func (e *Engine) WALRotateError() error {
+	if p := e.walRotateErr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// noteWALReset records a completed WAL rotation.
+func (e *Engine) noteWALReset() {
+	e.walRotations.Add(1)
+}
+
+// maybeRotateWALLocked flushes and resets the log when it has grown past the byte
+// watermark. Callers hold e.mu for writing and have just appended a batch.
+//
+// A rotation failure never fails the triggering write: the batch is already
+// durable in the log and the MemTable, so the engine stays writable and the next
+// write or the idle worker retries. The failure is recorded for status reporting
+// (see WALRotateError) instead of being swallowed.
+func (e *Engine) maybeRotateWALLocked() {
+	e.lastWriteAt.Store(time.Now().UnixNano())
+	if e.wal == nil || e.wal.Bytes() < e.walRotateBytes() {
+		return
+	}
+	if err := e.flushLocked(); err != nil {
+		e.walRotateErr.Store(&err)
+		return
+	}
+	e.walRotateErr.Store(nil)
 }
 
 func cleanTempFiles(dir string) {
@@ -631,6 +782,7 @@ func (e *Engine) CommitSegment(meta SegmentMeta, cursor *VolumeCursor) error {
 	if err := e.wal.Reset(nextManifest.WALGeneration); err != nil {
 		return err
 	}
+	e.noteWALReset()
 	// The segment is durable at this point. Watch mutations received during the
 	// build are now placeable; if flushing them fails, keep them queued for the
 	// next ApplyBatch instead of reporting a committed segment as failed.
@@ -676,8 +828,12 @@ func (e *Engine) applyDeferredLocked() error {
 		e.writeGen++
 	}
 	if e.opts.AutoFlush && e.mem.EntryCount() >= e.opts.MemTableFlushThreshold {
-		return e.flushLocked()
+		if err := e.flushLocked(); err != nil {
+			return err
+		}
 	}
+	e.lastWriteAt.Store(time.Now().UnixNano())
+	e.maybeRotateWALLocked()
 	return nil
 }
 
@@ -746,8 +902,11 @@ func (e *Engine) ApplyBatch(muts []Mutation) error {
 	e.writeGen++
 
 	if e.opts.AutoFlush && e.mem.EntryCount() >= e.opts.MemTableFlushThreshold {
-		return e.flushLocked()
+		if err := e.flushLocked(); err != nil {
+			return err
+		}
 	}
+	e.maybeRotateWALLocked()
 	return nil
 }
 
@@ -1245,6 +1404,7 @@ func (e *Engine) flushLocked() error {
 	if err := e.wal.Reset(nextManifest.WALGeneration); err != nil {
 		return err
 	}
+	e.noteWALReset()
 	e.maybeScheduleMaintenanceLocked()
 	return nil
 }
@@ -1303,7 +1463,11 @@ func (e *Engine) compactLocked() error {
 		for _, s := range oldSegs {
 			s.MarkForRemoval()
 		}
-		return e.wal.Reset(nextManifest.WALGeneration)
+		if err := e.wal.Reset(nextManifest.WALGeneration); err != nil {
+			return err
+		}
+		e.noteWALReset()
+		return nil
 	}
 
 	// Pass 1: Assign dense new NodeIDs [0 .. liveCount) and invert keys.idx for each old segment.
@@ -1465,7 +1629,11 @@ func (e *Engine) compactLocked() error {
 	for _, s := range oldSegs {
 		s.MarkForRemoval()
 	}
-	return e.wal.Reset(nextManifest.WALGeneration)
+	if err := e.wal.Reset(nextManifest.WALGeneration); err != nil {
+		return err
+	}
+	e.noteWALReset()
+	return nil
 }
 
 // compactionTestHook lets tests observe or interrupt background compaction at
@@ -1723,7 +1891,11 @@ func (e *Engine) CompactOldest(n int) error {
 		s.MarkForRemoval()
 	}
 	releasePins()
-	return e.wal.Reset(nextManifest.WALGeneration)
+	if err := e.wal.Reset(nextManifest.WALGeneration); err != nil {
+		return err
+	}
+	e.noteWALReset()
+	return nil
 }
 
 // mergeIter streams one pinned segment's live rows in local-index order during
@@ -1931,6 +2103,13 @@ func (e *Engine) Close() error {
 		defer close(done)
 	}
 	e.mu.Unlock()
+
+	// Stop the idle rotation worker before it can observe a half-released engine.
+	if e.idleStop != nil {
+		close(e.idleStop)
+		<-e.idleDone
+		e.idleStop = nil
+	}
 
 	// A background rebuild blocked on e.mu observes closed and returns; wait
 	// for it before releasing the segment handles and block cache underneath.
