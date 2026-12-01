@@ -1,21 +1,34 @@
 package daemon
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/mr-dadong/Xift/internal/provider"
 	"github.com/mr-dadong/Xift/internal/storage"
 )
 
-// seedPathIndex builds: root(1, name "C:") -> dir "Users"(10) -> dir "x"(11)
+// pathFixtureVolume returns the volume root the resolver tests run against, and
+// the name the index must store for it. USN reports drive-letter volumes, which
+// only exist on Windows; elsewhere the same scenario uses the POSIX root, because
+// what stripRoot removes is the root *name*, not a platform-specific path form.
+func pathFixtureVolume() (rootPath, rootName string) {
+	if filepath.VolumeName(`C://`) != "" {
+		return `C://`, "C:"
+	}
+	return "/", "/"
+}
+
+// seedPathIndex builds: root(1) -> dir "Users"(10) -> dir "x"(11)
 func seedPathIndex(t *testing.T, store *storage.Engine) {
+	_, rootName := pathFixtureVolume()
 	t.Helper()
 	b, err := store.BeginDenseSegment()
 	if err != nil {
 		t.Fatalf("BeginDenseSegment: %v", err)
 	}
 	// AppendDense takes the PARENT NODE INDEX, not the parent node key.
-	rootID, err := b.AppendDense(1, 1, storage.RootParentIdx, "C:", storage.FlagDir, 0, 0, 1_700_000_000)
+	rootID, err := b.AppendDense(1, 1, storage.RootParentIdx, rootName, storage.FlagDir, 0, 0, 1_700_000_000)
 	if err != nil {
 		t.Fatalf("append root: %v", err)
 	}
