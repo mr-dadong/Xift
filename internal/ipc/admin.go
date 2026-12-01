@@ -29,6 +29,12 @@ type VolumeWatchStatus struct {
 	Cursor  uint64 `json:"cursor"`
 	LastErr string `json:"last_error,omitempty"`
 	Rebuilt uint64 `json:"rebuilt"`
+	// StaleReason is set while the volume's index is known to lag the disk
+	// (the changes made while no watcher was running cannot be replayed).
+	// Optional: older daemons omit it rather than reporting an empty string.
+	StaleReason string `json:"stale_reason,omitempty"`
+	// Compensated counts completed compensating scans for this volume.
+	Compensated uint64 `json:"compensated,omitempty"`
 }
 
 // WatchStatus is the wire form of the daemon's live-watch supervision.

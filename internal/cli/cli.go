@@ -510,10 +510,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			fmt.Fprintf(stdout, "WALRotateError:   %s\n", out.WalError)
 		}
 		if out.Watch != nil {
-			fmt.Fprintf(stdout, "WatchEnabled:     %t\n", out.Watch.Enabled)
-			for _, v := range out.Watch.Volumes {
-				fmt.Fprintf(stdout, "WatchVol %d:       %s (cursor %d)\n", v.VolID, v.State, v.Cursor)
-			}
+			writeWatchStatus(stdout, out.Watch)
 		}
 		if out.Index != nil {
 			fmt.Fprintf(stdout, "IndexScanning:    %t\n", out.Index.Scanning)
@@ -574,4 +571,18 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fmt.Fprintf(stdout, "BlockCacheBytes:  %d / %d\n", out.BlockCacheBytes, out.BlockCacheLimit)
 	fmt.Fprintf(stdout, "ColdStartMs:      %.2f\n", out.OpenMs)
 	return 0
+}
+
+// writeWatchStatus renders the per-volume watch state. A volume whose index lags
+// the disk prints its reason on the same line, because "stale" without a reason
+// is exactly the kind of half-truth this field exists to avoid.
+func writeWatchStatus(out io.Writer, s *ipc.WatchStatus) {
+	fmt.Fprintf(out, "WatchEnabled:     %t\n", s.Enabled)
+	for _, v := range s.Volumes {
+		if v.StaleReason != "" {
+			fmt.Fprintf(out, "WatchVol %d:       %s (cursor %d, stale: %s)\n", v.VolID, v.State, v.Cursor, v.StaleReason)
+			continue
+		}
+		fmt.Fprintf(out, "WatchVol %d:       %s (cursor %d)\n", v.VolID, v.State, v.Cursor)
+	}
 }

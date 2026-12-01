@@ -327,6 +327,7 @@ xift 'content:"mutex" ext:go'   # 正文条件与所有 L1 条件 AND 求交
 - 需以 `xift daemon --l2` 显式启用（默认关闭；未启用时不读取任何白名单目录）。默认开启实时监听时，白名单内的变更在 60 秒内进入正文索引。
 - 正文索引的实时更新不依赖事件源是否自带路径：即使内核事件只提供父节点标识与文件名（Windows USN Journal），daemon 也会在写入索引前解析出路径，创建、修改、删除与重命名同样生效。
 - 实时监听在事件积压过半时会降级为目录级重扫；重扫失败不会推进该卷游标，错误经 `xift status --daemon --json` 的 `watch.volumes[].last_error` 报告。`--watch=false` 时索引保持启动时的静态状态。
+- 重启能否追上停机期间的变更，取决于内核提供了什么。具备变更日志的卷（提权下的 Windows NTFS、macOS FSEvents）会从持久化位置继续并回放停机期间的事件；其余场合（Linux 全平台、Windows 非提权）内核没有可回溯历史，daemon 会把该卷报告为 `stale`（`watch.volumes[].stale_reason` 为 `no_journal`、`unclean_shutdown` 或 `unknown_previous_run`），并在后台重建，而不是宣称它是最新的。重建期间查询照常可用。
 - 首次索引由 daemon 自身的 L1 扫描完成，不再需要宿主注入路径解析器。
 - 旧版本写下的索引在打开时会改名为 `l2.v1.bak` 并按新格式重建。
 - 未配置白名单或 L2 未启用时，`content:` 查询返回空结果并附带明确 warning，绝不静默忽略条件。
