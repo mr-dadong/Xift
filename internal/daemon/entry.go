@@ -97,7 +97,11 @@ func daemonConfig(ctx context.Context, dataDir, endpoint string, enableL2, enabl
 	if err := rules.LoadUserRules(rulesPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Config{}, fmt.Errorf("load pruning rules: %w", err)
 	}
-	prov, err := newProvider(filter.NewPruner(rules, nil))
+	// The daemon's own data directory must never be indexed: Wal/MANIFEST writes
+	// would otherwise feed themselves back as live events. The rule is derived
+	// from the configured data dir once the volumes are known, below.
+	pruner := filter.NewPruner(rules, nil)
+	prov, err := newProvider(pruner)
 	if err != nil {
 		if enableL2 {
 			return Config{}, fmt.Errorf("initialize platform provider: %w", err)
@@ -115,14 +119,40 @@ func daemonConfig(ctx context.Context, dataDir, endpoint string, enableL2, enabl
 		cfg.Watch = &WatchConfig{Enabled: false}
 		return cfg, nil
 	}
+	if err := installSelfDataDirRules(rules, dataDir, vols); err != nil {
+		return Config{}, err
+	}
 	if enableL2 {
 		cfg.L2 = BuildL2ConfigFromVolumes(prov, vols)
 	}
 	if enableWatch {
-		cfg.Watch = &WatchConfig{Provider: prov, Volumes: vols, Enabled: true}
+		cfg.Watch = &WatchConfig{Provider: prov, Volumes: vols, Enabled: true, Pruner: pruner}
 	}
 	if enableFirstScan {
 		cfg.FirstScan = &FirstScanConfig{Provider: prov, Volumes: vols, Enabled: true}
 	}
 	return cfg, nil
+}
+
+// installSelfDataDirRules adds the hard-exclusion rule for the daemon's own data
+// directory to rules. The rule is derived per volume and never persisted, so a
+// relocated --data-dir does not leave a stale exclusion behind in rules.json.
+func installSelfDataDirRules(rules *filter.RuleEngine, dataDir string, vols []provider.VolumeInfo) error {
+	if rules == nil {
+		return nil
+	}
+	roots := make(map[uint16]string, len(vols))
+	for _, vol := range vols {
+		roots[vol.VolID] = vol.RootPath
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		abs = dataDir
+	}
+	for _, rule := range filter.SelfDataDirRules(abs, roots) {
+		if err := rules.AddUserRule(rule); err != nil {
+			return fmt.Errorf("install self data dir rule: %w", err)
+		}
+	}
+	return nil
 }

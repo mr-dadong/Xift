@@ -40,13 +40,19 @@ type StatusOutput struct {
 
 // DaemonStatusOutput is the structured output of `xift status --daemon --json`.
 type DaemonStatusOutput struct {
-	Endpoint        string           `json:"endpoint"`
-	ProtocolVersion uint16           `json:"protocol_version"`
-	LiveCount       uint64           `json:"live_count"`
-	ActiveSessions  uint32           `json:"active_sessions"`
-	RejectedConns   uint64           `json:"rejected_conns"`
-	Watch           *ipc.WatchStatus `json:"watch,omitempty"`
-	Index           *ipc.IndexStatus `json:"index,omitempty"`
+	Endpoint        string `json:"endpoint"`
+	ProtocolVersion uint16 `json:"protocol_version"`
+	LiveCount       uint64 `json:"live_count"`
+	ActiveSessions  uint32 `json:"active_sessions"`
+	RejectedConns   uint64 `json:"rejected_conns"`
+	// WalBytes/WalRotations mirror the daemon's wal.status diagnostics. They are
+	// pointers so an older daemon that lacks the operation omits them instead of
+	// reporting a misleading zero.
+	WalBytes     *int64           `json:"wal_bytes,omitempty"`
+	WalRotations *uint64          `json:"wal_rotations,omitempty"`
+	WalError     string           `json:"wal_error,omitempty"`
+	Watch        *ipc.WatchStatus `json:"watch,omitempty"`
+	Index        *ipc.IndexStatus `json:"index,omitempty"`
 }
 
 // Run executes the xift CLI with the given arguments and IO streams, returning a process exit code.
@@ -464,6 +470,18 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 				out.Index = &is
 			}
 		}
+		if payload, aerr := cli.Admin(ctx, "wal.status", nil); aerr == nil {
+			var ws struct {
+				WALBytes     int64  `json:"wal_bytes"`
+				WALRotations uint64 `json:"wal_rotations"`
+				WALError     string `json:"wal_error"`
+			}
+			if json.Unmarshal(payload, &ws) == nil {
+				out.WalBytes = &ws.WALBytes
+				out.WalRotations = &ws.WALRotations
+				out.WalError = ws.WALError
+			}
+		}
 		if asJSON {
 			enc := json.NewEncoder(stdout)
 			enc.SetEscapeHTML(false)
@@ -478,6 +496,15 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintf(stdout, "LiveCount:        %d\n", out.LiveCount)
 		fmt.Fprintf(stdout, "ActiveSessions:   %d\n", out.ActiveSessions)
 		fmt.Fprintf(stdout, "RejectedConns:    %d\n", out.RejectedConns)
+		if out.WalBytes != nil {
+			fmt.Fprintf(stdout, "WALBytes:         %d\n", *out.WalBytes)
+		}
+		if out.WalRotations != nil {
+			fmt.Fprintf(stdout, "WALRotations:     %d\n", *out.WalRotations)
+		}
+		if out.WalError != "" {
+			fmt.Fprintf(stdout, "WALRotateError:   %s\n", out.WalError)
+		}
 		if out.Watch != nil {
 			fmt.Fprintf(stdout, "WatchEnabled:     %t\n", out.Watch.Enabled)
 			for _, v := range out.Watch.Volumes {
