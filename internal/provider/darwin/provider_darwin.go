@@ -165,3 +165,8 @@ func (p *Provider) ScanSubtreeWithRoot(ctx context.Context, vol provider.VolumeI
 	}
 	return p.scanTopDownBulk(ctx, vol, dirPath, 0, true, writer)
 }
+
+// CursorCatchUp reports whether a persisted cursor can be resumed. FSEvents keeps
+// a persistent event log, so a saved event id is a real position; an id that
+// wrapped surfaces as ErrCursorExpired and triggers a rebuild instead.
+func (p *Provider) CursorCatchUp(provider.VolumeInfo) bool { return true }

@@ -24,6 +24,7 @@ type fakeWatchProvider struct {
 	scanRecs     []provider.ScanRecord
 	scanCursor   uint64
 	scanGate     chan struct{}
+	scanErr      error
 	errVols      map[uint16]error
 	attempts     map[uint16]int
 	watchDone    chan uint16
@@ -95,9 +96,13 @@ func (f *fakeWatchProvider) FullScan(_ context.Context, _ provider.VolumeInfo, w
 	recs := append([]provider.ScanRecord(nil), f.scanRecs...)
 	cursor := f.scanCursor
 	gate := f.scanGate
+	scanErr := f.scanErr
 	f.mu.Unlock()
 	if gate != nil {
 		<-gate
+	}
+	if scanErr != nil {
+		return 0, scanErr
 	}
 	for _, rec := range recs {
 		if err := writer.WriteRecord(rec); err != nil {
