@@ -197,3 +197,56 @@ func TestDefaultRenamePrefersPosixWhenAvailable(t *testing.T) {
 		t.Fatalf("posixRenameState = %d, want 1 (supported) after a successful POSIX replace", state)
 	}
 }
+
+// A directory is not a file the atomic replace may overwrite. The aside-rename
+// fallback used to move the directory out of the way and publish the file under
+// its name, which deletes the directory and reports success.
+func TestPlainReplaceRefusesDirectoryTarget(t *testing.T) {
+	denyPosix(t)
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, ".state.json-1.tmp")
+	dst := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+		t.Fatalf("seed temp: %v", err)
+	}
+	if err := os.Mkdir(dst, 0o755); err != nil {
+		t.Fatalf("seed directory target: %v", err)
+	}
+
+	if err := defaultRename(src, dst); err == nil {
+		t.Fatal("replacing a directory target reported success")
+	}
+	fi, err := os.Lstat(dst)
+	if err != nil {
+		t.Fatalf("target disappeared after a refused replace: %v", err)
+	}
+	if !fi.IsDir() {
+		t.Fatal("target directory was replaced by a file")
+	}
+}
+
+// The refusal must not turn a normal replace into an error.
+func TestPlainReplaceStillReplacesFileTarget(t *testing.T) {
+	denyPosix(t)
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, ".state.json-1.tmp")
+	dst := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+		t.Fatalf("seed temp: %v", err)
+	}
+	if err := os.WriteFile(dst, []byte("old"), 0o600); err != nil {
+		t.Fatalf("seed target: %v", err)
+	}
+	if err := defaultRename(src, dst); err != nil {
+		t.Fatalf("replace file target: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(got) != "new" {
+		t.Fatalf("target content = %q, want new", got)
+	}
+}
