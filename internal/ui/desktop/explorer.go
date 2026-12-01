@@ -32,6 +32,9 @@ func (a *App) renderMainWindow(c *ui.Context) {
 	a.syncUIQueryAfterRender()
 
 	snap := a.search.Snapshot()
+	a.syncIndexAnnouncement(snap)
+	announcementVisible := !a.indexAnnounceTill.IsZero() &&
+		a.nowFn().Before(a.indexAnnounceTill) && snap.QueryText != ""
 	count := int(snap.Retained)
 	if count == 0 && selIdx >= 0 {
 		a.ClearSelection()
@@ -76,6 +79,19 @@ func (a *App) renderMainWindow(c *ui.Context) {
 
 		a.syncUIQueryAfterRender()
 
+		// Persistent index-state anchor: always visible, click opens the
+		// settings index section.
+		anchorLabel, anchorBG, anchorFG := indexAnchorLabel(snap, pal)
+		ui.Row(c).FillWidth().Padding(2, 6).Radius(6).Background(anchorBG).Children(func() {
+			if ui.Button(c, anchorLabel).TextColor(anchorFG).Grow(1).Clicked() {
+				a.syncUIQueryAfterRender()
+				if !a.SettingsOpen() {
+					a.ToggleSettings()
+				}
+				a.SetSettingsSection(SettingsSectionIndex)
+			}
+		})
+
 		// Sort controls
 		ui.Row(c).FillWidth().Gap(6).Children(func() {
 			ui.Text(c, "排序:").FontSize(12).TextColor(pal.textMuted).SingleLine()
@@ -113,10 +129,9 @@ func (a *App) renderMainWindow(c *ui.Context) {
 			})
 		}
 
-		if snap.Indexing {
-			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(pal.banner).Children(func() {
-				msg := fmt.Sprintf("正在建立索引 · 已索引 %d 项", snap.IndexedNodes)
-				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(pal.accent).SingleLine()
+		if announcementVisible {
+			ui.Row(c).FillWidth().Padding(6, 10).Radius(6).Background(pal.banner).Children(func() {
+				ui.Text(c, "索引已就绪，已为你刷新结果").FontSize(12).TextColor(pal.accent).SingleLine()
 			})
 		}
 
@@ -136,6 +151,12 @@ func (a *App) renderMainWindow(c *ui.Context) {
 		// Main split body: 4-column table + optional non-blocking preview pane
 		ui.Row(c).Fill().Grow(1).Gap(10).Children(func() {
 			ui.Column(c).Fill().Grow(1).Gap(4).Children(func() {
+				if snap.Indexing && snap.QueryText != "" {
+					ui.Row(c).FillWidth().Padding(4, 10).Radius(6).Background(pal.banner).Children(func() {
+						ui.Text(c, "索引仍在建立，结果可能不完整，完成后会自动刷新。").
+							FontSize(12).TextColor(pal.accent).SingleLine()
+					})
+				}
 				// Four-column header: Name, Path, Size, ModTime
 				ui.Row(c).FillWidth().Padding(5, 10).Gap(12).Background(pal.header).Children(func() {
 					ui.Text(c, "名称").Width(240).FontSize(12).TextColor(pal.textMuted).SingleLine()
@@ -146,15 +167,33 @@ func (a *App) renderMainWindow(c *ui.Context) {
 
 				// Virtualized 4-column list bounded strictly by snap.Retained
 				if count == 0 {
-					emptyText := "输入关键词或 DSL 条件以检索文件"
-					if snap.Loading {
-						emptyText = "正在查询..."
-					} else if snap.QueryText != "" && snap.Error == "" && !snap.Disconnected {
-						emptyText = "未找到匹配文件"
+					switch {
+					case snap.Indexing && snap.QueryText == "" && snap.Error == "" && !snap.Disconnected:
+						renderColdStartPanel(c, snap, pal)
+					case snap.Loading:
+						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
+							ui.Text(c, "正在查询...").FontSize(13).TextColor(pal.textMuted)
+						})
+					case snap.Indexing && snap.QueryText != "" && snap.Error == "" && !snap.Disconnected:
+						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
+							ui.Text(c, "索引仍在建立，结果可能不完整，完成后会自动刷新。").FontSize(13).TextColor(pal.textMuted)
+						})
+					case snap.QueryText != "" && snap.Error == "" && !snap.Disconnected:
+						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
+							ui.Text(c, "未找到匹配文件").FontSize(13).TextColor(pal.textMuted)
+						})
+					case snap.IndexDone && snap.Error == "" && !snap.Disconnected:
+						ui.Column(c).Fill().Grow(1).Padding(24).Gap(6).Children(func() {
+							ui.Text(c, "搜索你的电脑 · 已索引 "+formatCount(snap.IndexedNodes)+" 项").
+								FontSize(15).TextColor(pal.textBody).SingleLine()
+							ui.Text(c, "试试：报告 ext:pdf dm:7d，或输入中文/拼音首字母").
+								FontSize(12).TextColor(pal.textMuted).SingleLine()
+						})
+					default:
+						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
+							ui.Text(c, "输入关键词或 DSL 条件以检索文件").FontSize(13).TextColor(pal.textMuted)
+						})
 					}
-					ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
-						ui.Text(c, emptyText).FontSize(13).TextColor(pal.textMuted)
-					})
 				} else {
 					ui.List(c, &a.listState, count, func(i int) {
 						row, ok := snap.RowAt(i)
@@ -230,4 +269,103 @@ func (a *App) renderMainWindow(c *ui.Context) {
 	})
 
 	a.renderSettingsModal(c, pal)
+}
+
+// indexAnchorLabel derives the persistent index-state anchor text and colors.
+// Exactly one of the four states is rendered: building, ready, partial or
+// unreachable.
+func indexAnchorLabel(snap SearchSnapshot, pal palette) (string, ui.Color, ui.Color) {
+	switch {
+	case snap.Disconnected:
+		return "未连接本地 Daemon", pal.errorBG, pal.errorText
+	case snap.Indexing:
+		label := "正在建立索引"
+		if pos := indexVolumePosition(snap); pos > 0 {
+			label += fmt.Sprintf(" · 卷 %d/%d", pos, len(snap.Volumes))
+		}
+		label += " · " + formatCount(snap.IndexedNodes) + " 项"
+		if elapsed := formatIndexElapsed(snap.ElapsedMS); elapsed != "" {
+			label += " · 已用 " + elapsed
+		}
+		return label, pal.banner, pal.accent
+	case !snap.IndexDone && (snap.IndexError != "" || snap.IndexedNodes > 0):
+		return "部分磁盘未完成 · 已索引 " + formatCount(snap.IndexedNodes) + " 项", pal.warnBG, pal.warnText
+	case snap.IndexDone:
+		return "索引已就绪 · " + formatCount(snap.IndexedNodes) + " 项", pal.header, pal.textMuted
+	default:
+		return "未连接本地 Daemon", pal.errorBG, pal.errorText
+	}
+}
+
+// renderColdStartPanel draws the first-scan panel that replaces the empty
+// result area until the daemon finishes its initial index build.
+func renderColdStartPanel(c *ui.Context, snap SearchSnapshot, pal palette) {
+	ui.Column(c).Fill().Grow(1).Padding(24).Gap(6).Children(func() {
+		ui.Text(c, "正在为你的电脑建立搜索索引").FontSize(15).TextColor(pal.textBody).SingleLine()
+		if chips := indexVolumeChips(snap); chips != "" {
+			ui.Text(c, chips).FontSize(12).TextColor(pal.textMuted).SingleLine()
+		}
+		if snap.CurrentVolume != "" {
+			ui.Text(c, "当前: "+snap.CurrentVolume).FontSize(12).TextColor(pal.textMuted).SingleLine()
+		}
+		stats := "已收录 " + formatCount(snap.IndexedNodes) + " 项"
+		if elapsed := formatIndexElapsed(snap.ElapsedMS); elapsed != "" {
+			stats += " · 已用 " + elapsed
+		}
+		ui.Text(c, stats).FontSize(12).TextColor(pal.accent).SingleLine()
+		ui.Text(c, "索引只读取文件名与元数据，不上传、不修改任何文件；关闭窗口后会继续在后台建立。").
+			FontSize(11).TextColor(pal.textFaint).SingleLine()
+	})
+}
+
+// indexVolumeChips renders one chip per volume with its phase derived from the
+// current volume position.
+func indexVolumeChips(snap SearchSnapshot) string {
+	if len(snap.Volumes) == 0 {
+		return ""
+	}
+	current := indexVolumePosition(snap)
+	parts := make([]string, 0, len(snap.Volumes))
+	for i, v := range snap.Volumes {
+		state := "待扫描"
+		if current > 0 {
+			switch {
+			case i+1 < current:
+				state = "完成"
+			case i+1 == current:
+				state = "扫描中"
+			}
+		}
+		name := strings.TrimRight(v.Root, `\/:`)
+		if name == "" {
+			name = v.Root
+		}
+		parts = append(parts, name+": "+state)
+	}
+	return strings.Join(parts, " | ")
+}
+
+// indexVolumePosition reports the 1-based position of the volume being scanned
+// within snap.Volumes, or 0 when it cannot be determined.
+func indexVolumePosition(snap SearchSnapshot) int {
+	if snap.CurrentVolume == "" {
+		return 0
+	}
+	for i, v := range snap.Volumes {
+		if v.Root == snap.CurrentVolume {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func formatIndexElapsed(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	secs := ms / 1000
+	if secs <= 0 {
+		return "不足 1 秒"
+	}
+	return fmt.Sprintf("%d 秒", secs)
 }

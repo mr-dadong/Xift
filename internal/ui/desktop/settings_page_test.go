@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -597,5 +599,63 @@ func TestSettingsModalGeometryCentersPanelOverBackdrop(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("通用"); ok {
 		t.Error("settings navigation still present after closing the modal")
+	}
+}
+
+// TestIndexPresenceSettingsDoneState verifies the completed index reports its
+// real size, elapsed time, workers and per-volume modes instead of 暂无.
+func TestIndexPresenceSettingsDoneState(t *testing.T) {
+	app := newIndexingApp(t, func(context.Context, string, []byte) ([]byte, error) {
+		return json.Marshal(ipc.IndexStatus{
+			Scanning:     false,
+			Done:         true,
+			IndexedNodes: 505869,
+			ElapsedMS:    12234,
+			Workers:      8,
+			Volumes: []ipc.VolumeScanStatus{
+				{Root: `C:\`, Mode: "batch"},
+				{Root: `D:\`, Mode: "batch", Reason: "no_privilege"},
+				{Root: `E:\`, Mode: "fallback"},
+			},
+		})
+	}, nil)
+	app.ShowMain()
+	waitForCondition(t, 2*time.Second, func() bool { return app.SearchSnapshot().IndexDone })
+
+	app.ToggleSettings()
+	app.SetSettingsSection(SettingsSectionIndex)
+	tester := ui.NewTester(app.renderView, 900, 560)
+	tester.Frame()
+	tester.Frame()
+
+	for _, want := range []string{"505,869 项", "上次扫描", "12.2 秒", "后台并发", "8", "扫描卷", "C: batch | D: batch (no_privilege) | E: fallback"} {
+		if !tester.HasText(want) {
+			t.Fatalf("texts = %v, want %q in the index section", tester.Texts(), want)
+		}
+	}
+}
+
+// TestIndexPresenceSettingsDegradesWithoutOptionalFields verifies missing
+// optional fields only omit their rows.
+func TestIndexPresenceSettingsDegradesWithoutOptionalFields(t *testing.T) {
+	app := newIndexingApp(t, func(context.Context, string, []byte) ([]byte, error) {
+		return json.Marshal(ipc.IndexStatus{Scanning: false, Done: true, IndexedNodes: 500})
+	}, nil)
+	app.ShowMain()
+	waitForCondition(t, 2*time.Second, func() bool { return app.SearchSnapshot().IndexDone })
+
+	app.ToggleSettings()
+	app.SetSettingsSection(SettingsSectionIndex)
+	tester := ui.NewTester(app.renderView, 900, 560)
+	tester.Frame()
+	tester.Frame()
+
+	if !tester.HasText("500 项") {
+		t.Fatalf("texts = %v, want the index size row", tester.Texts())
+	}
+	for _, absent := range []string{"上次扫描", "后台并发", "扫描卷"} {
+		if tester.HasText(absent) {
+			t.Fatalf("texts = %v, row %q must be omitted without the optional field", tester.Texts(), absent)
+		}
 	}
 }
