@@ -2,7 +2,6 @@ package darwin
 
 import (
 	"errors"
-	"path"
 	"testing"
 
 	"github.com/mr-dadong/Xift/internal/provider"
@@ -155,16 +154,11 @@ func TestDarwinRootNodeNameContract(t *testing.T) {
 		want string
 	}{
 		{"/", "/"},
-		{"/Users/xu", "xu"},
-		{"/System/Volumes/Data", "Data"},
+		{"/Users/xu", "/Users/xu"},
+		{"/System/Volumes/Data", "/System/Volumes/Data"},
 	}
 	for _, tc := range cases {
-		cleanRoot := path.Clean(tc.in)
-		got := path.Base(cleanRoot)
-		if cleanRoot == "/" {
-			got = "/"
-		}
-		if got != tc.want {
+		if got := provider.VolumeRootNodeName(tc.in); got != tc.want {
 			t.Errorf("root name for %q = %q, want %q", tc.in, got, tc.want)
 		}
 	}

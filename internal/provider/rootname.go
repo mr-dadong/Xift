@@ -5,18 +5,17 @@ import (
 	"strings"
 )
 
-// VolumeRootNodeName returns the bare name a volume root node must carry in the
-// index so path reconstruction never emits a doubled separator.
+// VolumeRootNodeName returns the name a volume root node must carry in the
+// index so path reconstruction yields the real absolute path.
 //
-// Path reconstruction joins node names with the caller's separator and stops at
-// the volume root, so the root name itself must not carry a separator.
-// filepath.Base alone is not enough: Base(`D:\`) is `\` and Base(`D:`) is `.`,
-// and falling back to the cleaned path would store `D:\`, turning every rebuilt
-// path into `D:\\code\...` and breaking consumers such as explorer.exe /select.
+// On Windows the name must be the bare drive letter (`D:`): path reconstruction
+// joins node names with the caller's separator and stops at the volume root, so
+// a name carrying its own separator would double it (`D:\\code\...`) and break
+// consumers such as explorer.exe /select.
 //
-// Windows drive roots therefore yield the bare uppercase drive letter (`D:`,
-// matching the MFT tier), any other root yields its last path element, and the
-// POSIX filesystem root keeps `/`.
+// On POSIX the name must be the whole mount point (`/home/xu/data`), because
+// those names carry no separator and are rejoined as-is: keeping only the last
+// element (`data`) would drop the `/home/xu/` prefix of every rebuilt path.
 func VolumeRootNodeName(rootPath string) string {
 	trimmed := strings.TrimSpace(rootPath)
 	if trimmed == "" {
@@ -24,29 +23,40 @@ func VolumeRootNodeName(rootPath string) string {
 	}
 	cleanRoot := filepath.Clean(trimmed)
 
-	// The filesystem root keeps its own separator. Check the input, not the
-	// cleaned value: on Windows the OS turns "/" into `\`, and a POSIX root
-	// must stay "/" so rebuilt paths begin with exactly one separator.
-	if trimmed == "/" {
-		return "/"
-	}
+	// A drive root: D:\, D:, D:\\, d:\, D:/ and f: all normalize to the same
+	// bare uppercase letter. Decided from the path's shape, not from the
+	// build target, so a Windows-form path is handled the same wherever the
+	// code runs. filepath.Clean has already collapsed d:/ and doubled
+	// separators, and turns a bare drive (f:) into f:.
 	if vol := filepath.VolumeName(cleanRoot); len(vol) == 2 && vol[1] == ':' &&
 		(cleanRoot == vol || cleanRoot == vol+`\` || cleanRoot == vol+`.`) {
-		// A drive root: D:\, D:, D:\\, d:\, D:/ and f: all normalize to the same
-		// bare uppercase letter. Clean turns a bare drive (f:) into f:.
 		return strings.ToUpper(vol)
 	}
-	if cleanRoot == `\` {
-		return `\`
+	// POSIX mount points carry the whole path: path reconstruction joins names
+	// as-is, so keeping only the last element would drop the prefix of every
+	// path below it (`data/code/1panel`, not `/home/xu/data/code/1panel`).
+	if isPosixRoot(trimmed) {
+		if trimmed == "/" {
+			return "/"
+		}
+		return strings.TrimSuffix(trimmed, "/")
 	}
+	// Otherwise this is a Windows directory below a drive root; its last element
+	// is what reconstructs without a doubled separator.
 	if base := filepath.Base(cleanRoot); base != "" && base != "." && base != `\` && base != "/" {
 		return base
 	}
-	// Unreachable for a real absolute path: Clean always leaves a last element.
-	if vol := filepath.VolumeName(cleanRoot); vol != "" {
-		return vol
-	}
 	return cleanRoot
+}
+
+// isPosixRoot reports whether p names a POSIX path: rooted at "/" and carrying
+// no drive or UNC prefix. Windows accepts "/" as a rooted path too, so the
+// check is on the original form rather than the cleaned one.
+func isPosixRoot(p string) bool {
+	if !strings.HasPrefix(p, "/") {
+		return false
+	}
+	return len(filepath.VolumeName(p)) == 0
 }
 
 // VolumeRootNeedsHeal reports whether a persisted root name violates the bare

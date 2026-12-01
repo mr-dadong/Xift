@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"runtime"
 	"sort"
 	"testing"
 	"time"
@@ -71,21 +72,13 @@ func resolveByName(t *testing.T, store *storage.Engine, name string, sep byte) s
 // TestStartupHealsPersistedRootName verifies a persisted separator-bearing root
 // name (what older builds wrote) is corrected in place on start, keeping the
 // node count and fixing every rebuilt path.
+//
+// The fixtures are drive letters, which only carry volume semantics on Windows.
+// POSIX never wrote these names, and filepath.VolumeName does not recognise
+// them there, so the Windows case is the one that exercises the repair; POSIX
+// gets its own separator-bearing fixture.
 func TestStartupHealsPersistedRootName(t *testing.T) {
-	dataDir := t.TempDir()
-	seedRootNameIndex(t, dataDir, `D:\`, `D:\`)
-
-	before := openFirstScanStore(t, dataDir)
-	cases := []struct {
-		volRoot  string
-		badName  string
-		wantName string
-		wantPath string
-	}{
-		{`D:\`, `D:\`, "D:", `D:\code\1panel`},
-		{`D:\`, `D:.`, "D:", `D:\code\1panel`},
-		{`D:`, `D:.`, "D:", `D:\code\1panel`},
-	}
+	cases := healFixtures()
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s/%s", tc.volRoot, tc.badName), func(t *testing.T) {
 			dd := t.TempDir()
@@ -103,21 +96,49 @@ func TestStartupHealsPersistedRootName(t *testing.T) {
 			if got := store.LiveCount(); got != 3 {
 				t.Fatalf("live count changed by healing: %d, want 3", got)
 			}
-			if got := resolveByName(t, store, tc.wantName, '\\'); got != tc.wantName {
+			if got := resolveByName(t, store, tc.wantName, tc.sep); got != tc.wantName {
 				t.Fatalf("root name = %q, want %q", got, tc.wantName)
 			}
-			if got := resolveByName(t, store, "1panel", '\\'); got != tc.wantPath {
+			if got := resolveByName(t, store, "1panel", tc.sep); got != tc.wantPath {
 				t.Fatalf("rebuilt path = %q, want %q", got, tc.wantPath)
 			}
 		})
 	}
-	_ = before
+}
+
+// healFixture is one persisted-then-repaired root name case.
+type healFixture struct {
+	volRoot  string
+	badName  string
+	wantName string
+	wantPath string
+	sep      byte
+}
+
+// healFixtures returns the platform-appropriate repair cases.
+func healFixtures() []healFixture {
+	if runtime.GOOS == "windows" {
+		return []healFixture{
+			{`D:\`, `D:\`, "D:", `D:\code\1panel`, '\\'},
+			{`D:\`, `D:.`, "D:", `D:\code\1panel`, '\\'},
+			{`D:`, `D:.`, "D:", `D:\code\1panel`, '\\'},
+		}
+	}
+	// POSIX roots are mount points. Older builds stored only the last element,
+	// which drops the `/home/xu/` prefix from every rebuilt path.
+	return []healFixture{
+		{`/home/xu/data`, `data`, "/home/xu/data", `/home/xu/data/code/1panel`, '/'},
+	}
 }
 
 // TestHealIsNoopOnCompliantIndex verifies a healthy index produces no write at
 // all: start-up healing must stay free for every user who already has one.
 func TestHealIsNoopOnCompliantIndex(t *testing.T) {
-	for _, root := range []string{`D:\`, `C:`} {
+	sep := byte('/')
+	if runtime.GOOS == "windows" {
+		sep = '\\'
+	}
+	for _, root := range compliantRoots() {
 		dd := t.TempDir()
 		want := provider.VolumeRootNodeName(root)
 		seedRootNameIndex(t, dd, root, want)
@@ -132,47 +153,44 @@ func TestHealIsNoopOnCompliantIndex(t *testing.T) {
 		if got := store.MemTableEntryCount(); got != 0 {
 			t.Fatalf("heal wrote to a compliant index: %d memtable entries", got)
 		}
-		if got := resolveByName(t, store, want, '\\'); got != want {
+		if got := resolveByName(t, store, want, sep); got != want {
 			t.Fatalf("root name = %q, want unchanged %q", got, want)
 		}
 	}
 }
 
+// compliantRoots lists volume root paths that already satisfy the contract on
+// the running platform.
+func compliantRoots() []string {
+	if runtime.GOOS == "windows" {
+		return []string{`D:\`, `C:`}
+	}
+	return []string{`/home/xu/data`, `/var/lib`}
+}
+
 // TestHealFailureDoesNotBlockStartup verifies a failed repair is reported and
 // swallowed instead of aborting start-up.
 //
-// A malformed ref (a node key that addresses nothing) is what a damaged or
-// partially migrated index presents: the rename cannot be applied, the error
-// surfaces, and the caller keeps starting.
+// A closed engine refuses writes, which is what a read-only or damaged index
+// presents at start-up: the rename cannot be applied, the error surfaces, and
+// the caller keeps starting.
 func TestHealFailureDoesNotBlockStartup(t *testing.T) {
-	dd := t.TempDir()
-	seedRootNameIndex(t, dd, `D:\`, `D:\`)
-	store := openFirstScanStore(t, dd)
-
-	roots := persistedVolumeRoots(store)
-	if len(roots) != 1 {
-		t.Fatalf("expected 1 volume root, got %d", len(roots))
-	}
-
-	cfg := Config{
-		DataDir:     dd,
-		Endpoint:    uniqueDaemonEndpoint(t),
-		OnHealError: func(err error) { t.Logf("heal reported: %v", err) },
-	}
-	// Persisted refs are dropped, so start-up must degrade quietly; the point is
-	// that Run serves rather than aborting.
-	if err := healVolumeRootNames(store, []volumeRootRef{{volID: 1, nodeKey: 0, root: `D:\`, name: `D:\`}}); err != nil {
-		t.Fatalf("heal with an unresolvable key should be a no-op, got: %v", err)
-	}
-	_ = cfg
-
-	// The real failure path: repair an index whose WAL cannot accept writes.
+	// A repair must actually be pending, otherwise the engine is never touched.
+	fx := healFixtures()[0]
 	closed := openFirstScanStore(t, t.TempDir())
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := healVolumeRootNames(closed, []volumeRootRef{{volID: 1, nodeKey: 1, root: `D:\`, name: `D:\`}}); err == nil {
+	ref := []volumeRootRef{{volID: 1, nodeKey: 1, root: fx.volRoot, name: fx.badName}}
+	if err := healVolumeRootNames(closed, ref); err == nil {
 		t.Fatal("expected an error healing a closed engine")
+	}
+
+	// An unresolvable ref names no node, so there is nothing to repair and the
+	// heal is a silent no-op rather than an error.
+	store := openFirstScanStore(t, t.TempDir())
+	if err := healVolumeRootNames(store, []volumeRootRef{{volID: 1, nodeKey: 0, root: fx.volRoot, name: fx.badName}}); err != nil {
+		t.Fatalf("heal with an unresolvable key should be a no-op, got: %v", err)
 	}
 }
 
@@ -239,7 +257,10 @@ func TestHealStartupOverheadP95(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rootID, err := seg.AppendDense(1, 1, storage.RootParentIdx, "D:", storage.FlagDir, 0, 0, 1)
+	// The fixture must name a root the contract rejects; otherwise the heal
+	// short-circuits and the measurement is meaningless.
+	fx := healFixtures()[0]
+	rootID, err := seg.AppendDense(1, 1, storage.RootParentIdx, fx.badName, storage.FlagDir, 0, 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,12 +273,24 @@ func TestHealStartupOverheadP95(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CommitSegment(meta, &storage.VolumeCursor{VolID: 1, RootPath: `D:\`}); err != nil {
+	if err := store.CommitSegment(meta, &storage.VolumeCursor{VolID: 1, RootPath: fx.volRoot}); err != nil {
 		t.Fatal(err)
 	}
 
 	samples := make([]time.Duration, 0, 20)
 	for i := 0; i < 20; i++ {
+		// Re-break the name each round so every sample measures a real repair,
+		// not the cheap "already compliant" path.
+		if i > 0 {
+			if err := store.ApplyBatch([]storage.Mutation{{
+				Op:      storage.OpRename,
+				VolID:   1,
+				NodeKey: 1,
+				Name:    fx.badName,
+			}}); err != nil {
+				t.Fatalf("re-break root name: %v", err)
+			}
+		}
 		start := time.Now()
 		if err := healVolumeRootNamesAtStartup(store); err != nil {
 			t.Fatalf("heal: %v", err)

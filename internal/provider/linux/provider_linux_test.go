@@ -5,7 +5,6 @@ package linux
 import (
 	"context"
 	"os"
-	"path"
 	"path/filepath"
 	"testing"
 	"time"
@@ -181,26 +180,70 @@ func TestLinuxProviderFullScanAndInotifyFallbackEndToEnd(t *testing.T) {
 }
 
 // TestLinuxRootNodeNameContract pins the POSIX root-name contract: a nested
-// mount point stores its last path element, and only the filesystem root keeps
-// "/". A separator-bearing name would make every rebuilt path start with "//".
+// mount point stores its whole path, and the filesystem root keeps "/".
+// Keeping only the last element would drop the prefix of every rebuilt path
+// (`data/code/1panel` instead of `/home/xu/data/code/1panel`).
 func TestLinuxRootNodeNameContract(t *testing.T) {
 	cases := []struct {
 		in   string
 		want string
 	}{
 		{`/`, "/"},
-		{`/home/xu/data`, "data"},
-		{`/home/xu/data/`, "data"},
-		{`/var/lib/docker`, "docker"},
+		{`/home/xu/data`, "/home/xu/data"},
+		{`/home/xu/data/`, "/home/xu/data"},
+		{`/var/lib/docker`, "/var/lib/docker"},
 	}
 	for _, tc := range cases {
-		cleanRoot := path.Clean(tc.in)
-		got := path.Base(cleanRoot)
-		if cleanRoot == "/" {
-			got = "/"
-		}
-		if got != tc.want {
+		if got := provider.VolumeRootNodeName(tc.in); got != tc.want {
 			t.Errorf("root name for %q = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// TestLinuxRealScanRebuildsAbsolutePaths is the end-to-end guard for the POSIX
+// half of the root-name contract: a real scan followed by path reconstruction
+// must reproduce the path on disk exactly.
+func TestLinuxRealScanRebuildsAbsolutePaths(t *testing.T) {
+	root := t.TempDir()
+	want := filepath.Join(root, "deep", "sub", "f.txt")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eng, err := storage.Open(t.TempDir(), storage.Options{DisableWALSync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	vol := provider.VolumeInfo{VolID: 1, RootPath: root, FSType: "ext4"}
+	sw, err := provider.NewStorageSegmentWriter(eng, vol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(filter.NewPruner(filter.DefaultRuleEngine(), nil), provider.Options{DisableLowPriority: true, Workers: 1})
+	cursor, err := p.FullScan(context.Background(), vol, sw)
+	if err != nil {
+		t.Fatalf("FullScan: %v", err)
+	}
+	if _, err := sw.Commit(cursor); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	snap := eng.AcquireSnapshot()
+	defer snap.Release()
+	var got string
+	snap.ForEachLive(func(nodeID uint32, node storage.HotNode, name []byte) bool {
+		if string(name) == "f.txt" {
+			got, _ = snap.ResolvePathWithSep(nodeID, '/')
+			return false
+		}
+		return true
+	})
+	if got != want {
+		t.Fatalf("rebuilt path = %q, want %q", got, want)
 	}
 }
