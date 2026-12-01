@@ -30,7 +30,7 @@ func TestLiveWatchL2ReceivesPathlessEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rootID, err := b.AppendDense(1, 1, storage.RootParentIdx, filepath.Base(root), storage.FlagDir, 0, 0, 1_700_000_000)
+	rootID, err := b.AppendDense(1, 1, storage.RootParentIdx, provider.VolumeRootNodeName(root), storage.FlagDir, 0, 0, 1_700_000_000)
 	if err != nil {
 		t.Fatal(err)
 	}
