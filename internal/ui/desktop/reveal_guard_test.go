@@ -22,8 +22,10 @@ func TestRevealSelectedRefusesMissingDirectory(t *testing.T) {
 	app, _, opener, _ := newTestAppWithRows(t, rows)
 	app.ShowMain()
 	app.SetQueryInput("报告")
+	// Retained comes from the query meta and arrives before the viewport rows are
+	// fetched; selectedRow needs an actual row, so wait for the row itself.
 	waitForCondition(t, 2*time.Second, func() bool {
-		return app.SearchSnapshot().Retained == 1
+		return len(app.SearchSnapshot().Rows) == 1
 	})
 	app.SelectRow(0)
 
@@ -50,8 +52,10 @@ func TestRevealSelectedSkipsRecordOpenOnFailure(t *testing.T) {
 	app, _, opener, _ := newTestAppWithRows(t, rows)
 	app.ShowMain()
 	app.SetQueryInput("x")
+	// Retained comes from the query meta and arrives before the viewport rows are
+	// fetched; selectedRow needs an actual row, so wait for the row itself.
 	waitForCondition(t, 2*time.Second, func() bool {
-		return app.SearchSnapshot().Retained == 1
+		return len(app.SearchSnapshot().Rows) == 1
 	})
 	app.SelectRow(0)
 
@@ -75,8 +79,10 @@ func TestRevealSelectedSucceedsForRealDirectory(t *testing.T) {
 	app, _, opener, _ := newTestAppWithRows(t, rows)
 	app.ShowMain()
 	app.SetQueryInput("real")
+	// Retained comes from the query meta and arrives before the viewport rows are
+	// fetched; selectedRow needs an actual row, so wait for the row itself.
 	waitForCondition(t, 2*time.Second, func() bool {
-		return app.SearchSnapshot().Retained == 1
+		return len(app.SearchSnapshot().Rows) == 1
 	})
 	app.SelectRow(0)
 
