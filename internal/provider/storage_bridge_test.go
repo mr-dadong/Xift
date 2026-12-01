@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -191,5 +192,80 @@ func TestStorageEventSinkWithBatcherEndToEnd(t *testing.T) {
 	vc, ok := eng.VolumeCursor(1)
 	if !ok || vc.Cursor != 17 {
 		t.Fatalf("VolumeCursor(1) = %+v, want 17", vc)
+	}
+}
+
+// TestSinkDoesNotAdvanceCursorWithoutRescanHandler proves the regression that let
+// degraded events be dropped silently: with no rescan handler, the sink used to
+// advance the cursor as if the rescan had succeeded.
+func TestSinkDoesNotAdvanceCursorWithoutRescanHandler(t *testing.T) {
+	dataDir := t.TempDir()
+	eng, err := storage.Open(dataDir, storage.Options{DisableWALSync: true})
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer eng.Close()
+
+	vol := VolumeInfo{VolID: 1, RootPath: "/work", RootKey: 1}
+	w, err := NewStorageSegmentWriter(eng, vol)
+	if err != nil {
+		t.Fatalf("NewStorageSegmentWriter: %v", err)
+	}
+	_ = w.WriteRecord(ScanRecord{VolID: 1, NodeKey: 1, ParentKey: 1, Name: "work", Flags: storage.FlagDir})
+	if _, err := w.Commit(10); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	sink := NewStorageEventSink(eng, map[uint16]string{1: "/work"}, nil)
+	sink.HandleBatch(EventBatch{
+		Events:  []FileEvent{{VolID: 1, Type: EventRescanDir, NodeKey: 1, OldPath: "/work", IsDir: true}},
+		Cursors: map[uint16]uint64{1: 99},
+	})
+
+	vc, ok := eng.VolumeCursor(1)
+	if !ok {
+		t.Fatal("VolumeCursor(1) missing")
+	}
+	if vc.Cursor == 99 {
+		t.Fatal("cursor advanced to 99 without a rescan handler; degraded events would be lost")
+	}
+	if sink.LastError() == nil {
+		t.Fatal("LastError is nil; a missing rescan handler must be reported")
+	}
+}
+
+// TestSinkFailedRescanKeepsCursor proves a failing rescan leaves the cursor where
+// it was so the change can be recovered later.
+func TestSinkFailedRescanKeepsCursor(t *testing.T) {
+	dataDir := t.TempDir()
+	eng, err := storage.Open(dataDir, storage.Options{DisableWALSync: true})
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer eng.Close()
+
+	vol := VolumeInfo{VolID: 1, RootPath: "/work", RootKey: 1}
+	w, err := NewStorageSegmentWriter(eng, vol)
+	if err != nil {
+		t.Fatalf("NewStorageSegmentWriter: %v", err)
+	}
+	_ = w.WriteRecord(ScanRecord{VolID: 1, NodeKey: 1, ParentKey: 1, Name: "work", Flags: storage.FlagDir})
+	if _, err := w.Commit(10); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	boom := errors.New("rescan boom")
+	sink := NewStorageEventSink(eng, map[uint16]string{1: "/work"}, func(FileEvent) error { return boom })
+	sink.HandleBatch(EventBatch{
+		Events:  []FileEvent{{VolID: 1, Type: EventRescanDir, NodeKey: 1, OldPath: "/work", IsDir: true}},
+		Cursors: map[uint16]uint64{1: 99},
+	})
+
+	vc, _ := eng.VolumeCursor(1)
+	if vc.Cursor == 99 {
+		t.Fatal("cursor advanced after a failed rescan")
+	}
+	if !errors.Is(sink.LastError(), boom) {
+		t.Fatalf("LastError = %v, want %v", sink.LastError(), boom)
 	}
 }
