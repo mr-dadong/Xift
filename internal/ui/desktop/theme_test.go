@@ -29,37 +29,26 @@ func contrastRatio(a, b ui.Color) float64 {
 	return (la + 0.05) / (lb + 0.05)
 }
 
-func TestDarkPaletteKeepsExistingColors(t *testing.T) {
+func TestDarkPaletteUsesModernGraphiteTokens(t *testing.T) {
 	p := darkPalette()
 	checks := []struct {
 		name string
 		got  ui.Color
 		want string
 	}{
-		{"window", p.window, "#16181d"},
-		{"rowAlt", p.rowAlt, "#1a1d24"},
-		{"rowSelected", p.rowSelected, "#264f78"},
-		{"header", p.header, "#1f232c"},
-		{"text", p.text, "#f3f4f6"},
-		{"textMuted", p.textMuted, "#9ca3af"},
-		{"textBody", p.textBody, "#d1d5db"},
-		{"textFaint", p.textFaint, "#6b7280"},
-		{"accent", p.accent, "#93c5fd"},
-		{"banner", p.banner, "#1e293b"},
-		{"warnBG", p.warnBG, "#3b2a14"},
-		{"warnText", p.warnText, "#fcd34d"},
-		{"errorText", p.errorText, "#fca5a5"},
-		{"errorBG", p.errorBG, "#3a1c20"},
-		{"okText", p.okText, "#86efac"},
-		{"panel", p.panel, "#1b1e25"},
-		{"panelEdge", p.panelEdge, "#2c313b"},
-		{"navHover", p.navHover, "#21252d"},
-		{"input", p.input, "#12151b"},
-		{"button", p.button, "#262b34"},
-		{"preview", p.preview, "#11141b"},
-		{"previewText", p.previewText, "#e5e7eb"},
-		{"hitText", p.hitText, "#fde047"},
-		{"hitBG", p.hitBG, "#422006"},
+		{"window", p.window, "#131312"},
+		{"chrome", p.chrome, "#181816"},
+		{"rowHover", p.rowHover, "#22211e"},
+		{"rowSelected", p.rowSelected, "#1f2b42"},
+		{"header", p.header, "#181816"},
+		{"text", p.text, "#f2efe9"},
+		{"textMuted", p.textMuted, "#9c968d"},
+		{"textBody", p.textBody, "#d4cfc7"},
+		{"textFaint", p.textFaint, "#857f76"},
+		{"accent", p.accent, "#6e9bff"},
+		{"panel", p.panel, "#1c1b19"},
+		{"panelEdge", p.panelEdge, "#2c2a27"},
+		{"chipBG", p.chipBG, "#23221f"},
 	}
 	for _, c := range checks {
 		if want := ui.Hex(c.want); c.got != want {
@@ -77,7 +66,11 @@ func TestPalettesKeepTextReadable(t *testing.T) {
 		}{
 			{"text on window", p.text, p.window},
 			{"muted on window", p.textMuted, p.window},
+			{"muted on chrome", p.textMuted, p.chrome},
 			{"body on rowAlt", p.textBody, p.rowAlt},
+			{"body on panel", p.textBody, p.panel},
+			{"body on chipBG", p.textBody, p.chipBG},
+			{"accent on window", p.accent, p.window},
 			{"selected text on selected", p.selectedText, p.rowSelected},
 			{"hit text on hit bg", p.hitText, p.hitBG},
 		} {

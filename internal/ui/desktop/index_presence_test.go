@@ -19,11 +19,12 @@ func TestIndexPresenceSnapshotCarriesVolumeFields(t *testing.T) {
 	client := &fakeIndexClient{fakeSearchClient: &fakeSearchClient{}}
 	client.adminFn = func(context.Context, string, []byte) ([]byte, error) {
 		return json.Marshal(ipc.IndexStatus{
-			Scanning:      true,
-			IndexedNodes:  331240,
-			CurrentVolume: `D:\`,
-			ElapsedMS:     12345,
-			Workers:       8,
+			Scanning:       true,
+			IndexedNodes:   331240,
+			CommittedNodes: 200000,
+			CurrentVolume:  `D:\`,
+			ElapsedMS:      12345,
+			Workers:        8,
 			Volumes: []ipc.VolumeScanStatus{
 				{Root: `C:\`, Mode: "batch"},
 				{Root: `D:\`, Mode: "batch", Reason: "no_privilege"},
@@ -44,6 +45,9 @@ func TestIndexPresenceSnapshotCarriesVolumeFields(t *testing.T) {
 	})
 
 	snap := ctrl.Snapshot()
+	if snap.CommittedNodes != 200000 {
+		t.Fatalf("CommittedNodes = %d, want 200000", snap.CommittedNodes)
+	}
 	if snap.CurrentVolume != `D:\` {
 		t.Fatalf("CurrentVolume = %q, want D:\\", snap.CurrentVolume)
 	}
@@ -75,7 +79,7 @@ func TestIndexPresenceSnapshotDegradesWithoutOptionalFields(t *testing.T) {
 	waitForCondition(t, 2*time.Second, func() bool { return ctrl.Snapshot().IndexedNodes == 42 })
 
 	snap := ctrl.Snapshot()
-	if snap.CurrentVolume != "" || snap.ElapsedMS != 0 || snap.Workers != 0 || len(snap.Volumes) != 0 {
+	if snap.CommittedNodes != 0 || snap.CurrentVolume != "" || snap.ElapsedMS != 0 || snap.Workers != 0 || len(snap.Volumes) != 0 {
 		t.Fatalf("snapshot = %+v, want zero-valued optional fields", snap)
 	}
 	if snap.Error != "" {
@@ -308,7 +312,9 @@ func TestIndexPresenceColdStartPanel(t *testing.T) {
 	tester := renderPresenceTexts(t, app)
 	for _, want := range []string{
 		"正在为你的电脑建立搜索索引",
-		"C: 完成 | D: 扫描中 | E: 待扫描",
+		"C: 完成",
+		"D: 扫描中",
+		"E: 待扫描",
 		`当前: D:\`,
 		"已收录 331,240 项 · 已用 12 秒",
 		"只读取文件名与元数据",

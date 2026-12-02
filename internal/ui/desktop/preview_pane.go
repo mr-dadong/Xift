@@ -10,21 +10,28 @@ import (
 const maxPreviewRenderLines = 180
 
 func renderPreviewPane(c *ui.Context, res preview.Result, pal palette) {
-	ui.Column(c).Width(320).FillHeight().Padding(10).Gap(8).Radius(6).Background(pal.preview).Children(func() {
+	ui.Column(c).Width(340).FillHeight().Padding(14, 16).Gap(10).Background(pal.preview).Children(func() {
 		title := res.Title
 		if title == "" {
 			title = "预览"
 		}
-		ui.Text(c, title).FontSize(13).TextColor(pal.text).SingleLine()
-		if res.Summary != "" {
-			ui.Text(c, res.Summary).FontSize(11).TextColor(pal.textMuted).SingleLine()
-		}
+		ui.Column(c).FillWidth().Gap(3).Children(func() {
+			ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+			if res.Summary != "" {
+				ui.Text(c, res.Summary).FontSize(11).TextColor(pal.textMuted).SingleLine()
+			}
+		})
+		ui.Box(c).FillWidth().Height(1).Background(pal.panelEdge)
 
 		switch res.Kind {
 		case preview.KindNone:
-			ui.Text(c, "选择文件以查看预览（Tab 开关）").FontSize(12).TextColor(pal.textFaint)
+			ui.Column(c).Fill().Grow(1).Center().Children(func() {
+				ui.Text(c, "选择文件以查看预览（Tab 开关）").FontSize(12).TextColor(pal.textFaint)
+			})
 		case preview.KindLoading:
-			ui.Text(c, "正在加载预览...").FontSize(12).TextColor(pal.accent)
+			ui.Column(c).Fill().Grow(1).Center().Children(func() {
+				ui.Text(c, "正在加载预览...").FontSize(12).TextColor(pal.accent)
+			})
 		case preview.KindError:
 			ui.Text(c, res.Error).FontSize(12).TextColor(pal.errorText)
 		case preview.KindBinary:
@@ -33,8 +40,8 @@ func renderPreviewPane(c *ui.Context, res preview.Result, pal palette) {
 			if res.Image != nil {
 				w := float32(res.ImageW)
 				h := float32(res.ImageH)
-				const maxW float32 = 296
-				const maxH float32 = 340
+				const maxW float32 = 308
+				const maxH float32 = 360
 				if w > maxW && w > 0 {
 					h = h * (maxW / w)
 					w = maxW
@@ -69,7 +76,7 @@ func renderPreviewPane(c *ui.Context, res preview.Result, pal palette) {
 			if len(lines) > maxPreviewRenderLines {
 				lines = lines[:maxPreviewRenderLines]
 			}
-			ui.Column(c).Fill().Grow(1).Gap(1).Children(func() {
+			ui.Column(c).Fill().Grow(1).Gap(2).Children(func() {
 				for _, ln := range lines {
 					ln = strings.TrimRight(ln, "\r")
 					ui.Text(c, ln).FontSize(11).TextColor(pal.previewText).SingleLine()
