@@ -135,6 +135,11 @@ func (f *firstScan) start(parent context.Context) bool {
 	f.cancel = cancel
 	f.mu.Unlock()
 
+	// Report the first volume synchronously, before the scan goroutine and the
+	// IPC endpoint are live, so the very first status read already names it.
+	if len(f.cfg.Volumes) > 0 {
+		f.setCurrentVolume(f.cfg.Volumes[0].RootPath)
+	}
 	f.wg.Add(1)
 	go f.run(ctx)
 	return true
