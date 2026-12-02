@@ -286,21 +286,12 @@ func (a *App) renderWindowsMFTServiceSection(c *ui.Context, dataDir string, pal 
 	renderSettingsField(c, "极速 MFT 服务", statusText, pal)
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		if info.Installed {
-			if styledButton(c, "卸载 MFT 服务", pal).Clicked() {
-				err := a.serviceBridge.UninstallElevated()
-				a.mu.Lock()
-				if err != nil {
-					a.serviceFeedback = err.Error()
-					a.serviceFeedbackE = true
-				} else {
-					a.serviceFeedback = "已请求卸载 MFT 服务，完成后将自动回退普通模式。"
-					a.serviceFeedbackE = false
-				}
-				a.mu.Unlock()
+		if !info.Installed || !info.Running {
+			btnLabel := "启用极速 MFT 服务"
+			if info.Installed {
+				btnLabel = "启动 MFT 服务"
 			}
-		} else {
-			if styledButton(c, "启用极速 MFT 服务", pal).Clicked() {
+			if styledButton(c, btnLabel, pal).Clicked() {
 				sid, err := a.serviceBridge.CurrentUserSID()
 				if err == nil {
 					err = a.serviceBridge.InstallElevated(dataDir, sid)
@@ -310,7 +301,21 @@ func (a *App) renderWindowsMFTServiceSection(c *ui.Context, dataDir string, pal 
 					a.serviceFeedback = err.Error()
 					a.serviceFeedbackE = true
 				} else {
-					a.serviceFeedback = "已请求安装只读 MFT 服务（需一次 UAC 授权），安装完成后请重启 Xift 生效。"
+					a.serviceFeedback = "已请求启动只读 MFT 服务（需一次 UAC 授权），就绪后自动生效。"
+					a.serviceFeedbackE = false
+				}
+				a.mu.Unlock()
+			}
+		}
+		if info.Installed {
+			if styledButton(c, "卸载 MFT 服务", pal).Clicked() {
+				err := a.serviceBridge.UninstallElevated()
+				a.mu.Lock()
+				if err != nil {
+					a.serviceFeedback = err.Error()
+					a.serviceFeedbackE = true
+				} else {
+					a.serviceFeedback = "已请求卸载 MFT 服务，完成后将自动回退普通模式。"
 					a.serviceFeedbackE = false
 				}
 				a.mu.Unlock()
