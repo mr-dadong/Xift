@@ -18,6 +18,12 @@ import (
 const (
 	// DefaultFrecencyMaxEntries caps the number of tracked paths in frecency.db.
 	DefaultFrecencyMaxEntries = 8192
+	// frecencyReopenDelay is how long an open waits before re-checking a file that
+	// looked absent, covering a replacement that was mid-publish.
+	frecencyReopenDelay = 2 * time.Millisecond
+	// frecencyReopenBudget bounds how long an open keeps waiting for a replacement
+	// that is visibly in flight.
+	frecencyReopenBudget = 250 * time.Millisecond
 
 	// frecencyHalfLifeSeconds is 7 days in seconds (lambda = ln(2) / halfLife).
 	frecencyHalfLifeSeconds = 7.0 * 24.0 * 3600.0
@@ -72,7 +78,7 @@ func OpenFrecencyStore(filePath string, opts FrecencyOptions) (*FrecencyStore, e
 		entries:    make(map[uint64]frecencyEntry),
 	}
 	if filePath != "" {
-		data, err := fsatomic.ReadFileStable(filePath)
+		data, err := readFrecencyFile(filePath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("query: read frecency db %q: %w", filePath, err)
 		}
@@ -90,6 +96,38 @@ func OpenFrecencyStore(filePath string, opts FrecencyOptions) (*FrecencyStore, e
 		}
 	}
 	return fs, nil
+}
+
+// readFrecencyFile loads frecency.db, giving one replacement window's worth of
+// slack when the file looks absent.
+//
+// A concurrent Save replaces the file; on hosts whose file-system filter rejects
+// the POSIX-semantics rename, the replacement is published by moving the old file
+// aside first, so the target is briefly missing. ReadFileStable already waits out
+// that window, but under load its budget can expire, and "absent" is then
+// indistinguishable from a first run - which would silently open an empty store and
+// drop the user's history for that session. One retry covers the gap.
+func readFrecencyFile(filePath string) ([]byte, error) {
+	data, err := fsatomic.ReadFileStable(filePath)
+	if !errors.Is(err, os.ErrNotExist) {
+		return data, err
+	}
+	// Absence is only meaningful when nothing is replacing the file; otherwise wait
+	// out the publish window rather than opening an empty store.
+	deadline := time.Now().Add(frecencyReopenBudget)
+	for {
+		if !fsatomic.ReplacementInFlight(filePath) || !time.Now().Before(deadline) {
+			return nil, err
+		}
+		time.Sleep(frecencyReopenDelay)
+		data, retryErr := fsatomic.ReadFileStable(filePath)
+		if retryErr == nil {
+			return data, nil
+		}
+		if !errors.Is(retryErr, os.ErrNotExist) {
+			return nil, retryErr
+		}
+	}
 }
 
 // HasEntries reports whether the store has at least one recorded path (lock-free fast path).

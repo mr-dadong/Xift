@@ -210,6 +210,17 @@ func ReadFileStable(name string) ([]byte, error) {
 
 // hasReplacementTemp reports whether a same-directory replacement temp for
 // name (written by writeTemp) is currently present.
+// ReplacementInFlight reports whether a same-directory replacement for name looks
+// underway: a temp sibling exists, or the target is currently moved aside. Callers
+// use it to tell "this file is absent" from "this file is mid-replacement".
+func ReplacementInFlight(name string) bool {
+	if hasReplacementTemp(name) {
+		return true
+	}
+	_, err := os.Lstat(name + ".aside")
+	return err == nil
+}
+
 func hasReplacementTemp(name string) bool {
 	dir := filepath.Dir(name)
 	prefix := "." + filepath.Base(name) + "-"
