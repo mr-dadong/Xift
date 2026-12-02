@@ -78,9 +78,53 @@ func namedPipeServerSID(pipe windows.Handle) (string, error) {
 	return processUserSID(pid)
 }
 
+const windowsLocalSystemSID = "S-1-5-18"
+
+// forbiddenBroadSIDs are well-known group SIDs that must never be granted
+// access via AllowedClientSID (Everyone, Anonymous, Authenticated Users, Users).
+var forbiddenBroadSIDs = map[string]bool{
+	"S-1-1-0":      true, // Everyone (WD)
+	"S-1-5-7":      true, // Anonymous (AN)
+	"S-1-5-11":     true, // Authenticated Users (AU)
+	"S-1-5-32-545": true, // Builtin Users (BU)
+}
+
+// validateAllowedClientSID verifies that sidStr is a syntactically valid
+// Windows SID and not a broad group principal.
+func validateAllowedClientSID(sidStr string) error {
+	if sidStr == "" {
+		return nil
+	}
+	if forbiddenBroadSIDs[sidStr] {
+		return fmt.Errorf("ipc: broad group SID %q is forbidden for AllowedClientSID", sidStr)
+	}
+	sid, err := windows.StringToSid(sidStr)
+	if err != nil || sid == nil {
+		return fmt.Errorf("ipc: invalid AllowedClientSID %q: %w", sidStr, err)
+	}
+	// Canonicalize and re-check against forbidden broad SIDs.
+	canon := sid.String()
+	if forbiddenBroadSIDs[canon] {
+		return fmt.Errorf("ipc: broad group SID %q is forbidden for AllowedClientSID", canon)
+	}
+	return nil
+}
+
 func sameUserSecurityDescriptor(sidStr string) (*windows.SECURITY_DESCRIPTOR, *windows.SecurityAttributes, error) {
-	// Protected DACL granting Generic All exclusively to the current user SID.
-	sddl := fmt.Sprintf("O:%sD:P(A;;GA;;;%s)", sidStr, sidStr)
+	return pipeSecurityDescriptor(sidStr, "")
+}
+
+// pipeSecurityDescriptor builds a protected DACL granting Generic All to
+// ownerSID and, when allowedClientSID is set and distinct, Generic Read+Write
+// exclusively to that single authorized user SID.
+func pipeSecurityDescriptor(ownerSID, allowedClientSID string) (*windows.SECURITY_DESCRIPTOR, *windows.SecurityAttributes, error) {
+	if err := validateAllowedClientSID(allowedClientSID); err != nil {
+		return nil, nil, err
+	}
+	sddl := fmt.Sprintf("O:%sD:P(A;;GA;;;%s)", ownerSID, ownerSID)
+	if allowedClientSID != "" && allowedClientSID != ownerSID {
+		sddl = fmt.Sprintf("O:%sD:P(A;;GA;;;%s)(A;;GRGW;;;%s)", ownerSID, ownerSID, allowedClientSID)
+	}
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, nil, fmt.Errorf("ipc: SecurityDescriptorFromString: %w", err)
@@ -91,4 +135,38 @@ func sameUserSecurityDescriptor(sidStr string) (*windows.SECURITY_DESCRIPTOR, *w
 		InheritHandle:      0,
 	}
 	return sd, sa, nil
+}
+
+// verifyWindowsClientSID checks a connecting client SID on Windows: either the
+// same user as the listener, or the single explicitly authorized client SID.
+func verifyWindowsClientSID(peerSID, selfSID, allowedClientSID string, custom func(peerID, selfID string) error) error {
+	if custom != nil {
+		return custom(peerSID, selfSID)
+	}
+	if peerSID == "" || selfSID == "" {
+		return ErrPeerIdentityMismatch
+	}
+	if peerSID == selfSID {
+		return nil
+	}
+	if allowedClientSID != "" && peerSID == allowedClientSID {
+		return nil
+	}
+	return ErrPeerIdentityMismatch
+}
+
+// verifyWindowsServerSID checks the listening daemon SID from a Windows client:
+// either the client's own user SID or the LocalSystem service SID (S-1-5-18),
+// which cannot be spoofed by an unprivileged user.
+func verifyWindowsServerSID(serverSID, selfSID string, custom func(peerID, selfID string) error) error {
+	if custom != nil {
+		return custom(serverSID, selfSID)
+	}
+	if serverSID == "" || selfSID == "" {
+		return ErrPeerIdentityMismatch
+	}
+	if serverSID == selfSID || serverSID == windowsLocalSystemSID {
+		return nil
+	}
+	return ErrPeerIdentityMismatch
 }

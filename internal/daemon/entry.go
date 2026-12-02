@@ -14,6 +14,7 @@ import (
 	"github.com/mr-dadong/Xift/internal/filter"
 	"github.com/mr-dadong/Xift/internal/provider"
 	"github.com/mr-dadong/Xift/internal/provider/platform"
+	"github.com/mr-dadong/Xift/internal/service"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/version"
 )
@@ -43,6 +44,8 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var (
 		dataDir     string
 		endpoint    string
+		allowSID    string
+		runService  bool
 		enableL2    bool
 		enableWatch bool
 		enableFirst bool
@@ -52,6 +55,8 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.StringVar(&dataDir, "data-dir", storage.DefaultDataDir(), "index data directory")
 	fs.StringVar(&endpoint, "endpoint", "", "IPC endpoint override (default: per-user local endpoint)")
+	fs.StringVar(&allowSID, "allow-sid", "", "authorize one Windows user SID when running as the LocalSystem service")
+	fs.BoolVar(&runService, "service", false, "run under the Windows Service Control Manager")
 	fs.BoolVar(&enableL2, "l2", false, "enable the whitelisted L2 content index")
 	fs.BoolVar(&enableWatch, "watch", true, "deliver live kernel file events to the index")
 	fs.BoolVar(&enableFirst, "first-scan", true, "build the initial index in the background when it is empty")
@@ -75,11 +80,22 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
 		return 1
 	}
+	cfg.AllowedClientSID = allowSID
 	// A failed root-name heal is reported, not fatal: the index still serves.
 	cfg.OnHealError = func(err error) {
 		fmt.Fprintf(stderr, "xift daemon: index root name heal: %v\n", err)
 	}
-	if err := runDaemon(ctx, cfg); err != nil {
+	execFn := func(runCtx context.Context) error {
+		return runDaemon(runCtx, cfg)
+	}
+	if runService {
+		if err := service.RunAsService(ctx, execFn); err != nil {
+			fmt.Fprintf(stderr, "xift daemon: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if err := execFn(ctx); err != nil {
 		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
 		return 1
 	}

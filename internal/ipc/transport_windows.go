@@ -40,15 +40,16 @@ func defaultEndpoint() (string, error) {
 }
 
 type winPipeListener struct {
-	name       string
-	nameUTF16  *uint16
-	selfSID    string
-	sd         *windows.SECURITY_DESCRIPTOR
-	sa         *windows.SecurityAttributes
-	verifier   func(peerID, selfID string) error
-	closeEvent windows.Handle
-	closed     atomic.Bool
-	rejected   atomic.Uint64
+	name             string
+	nameUTF16        *uint16
+	selfSID          string
+	allowedClientSID string
+	sd               *windows.SECURITY_DESCRIPTOR
+	sa               *windows.SecurityAttributes
+	verifier         func(peerID, selfID string) error
+	closeEvent       windows.Handle
+	closed           atomic.Bool
+	rejected         atomic.Uint64
 
 	mu       sync.Mutex
 	nextPipe windows.Handle
@@ -69,7 +70,7 @@ func listenWithOptions(opts ListenOptions) (Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	sd, sa, err := sameUserSecurityDescriptor(selfSID)
+	sd, sa, err := pipeSecurityDescriptor(selfSID, opts.AllowedClientSID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,14 +104,15 @@ func listenWithOptions(opts ListenOptions) (Listener, error) {
 	}
 
 	return &winPipeListener{
-		name:       ep,
-		nameUTF16:  nameUTF16,
-		selfSID:    selfSID,
-		sd:         sd,
-		sa:         sa,
-		verifier:   opts.peerVerifier,
-		closeEvent: closeEv,
-		nextPipe:   firstPipe,
+		name:             ep,
+		nameUTF16:        nameUTF16,
+		selfSID:          selfSID,
+		allowedClientSID: opts.AllowedClientSID,
+		sd:               sd,
+		sa:               sa,
+		verifier:         opts.peerVerifier,
+		closeEvent:       closeEv,
+		nextPipe:         firstPipe,
 	}, nil
 }
 
@@ -206,7 +208,7 @@ func (l *winPipeListener) Accept() (net.Conn, error) {
 		}
 
 		clientSID, serr := namedPipeClientSID(h)
-		if serr != nil || verifyPeer(clientSID, l.selfSID, l.verifier) != nil {
+		if serr != nil || verifyWindowsClientSID(clientSID, l.selfSID, l.allowedClientSID, l.verifier) != nil {
 			l.rejected.Add(1)
 			_ = windows.DisconnectNamedPipe(h)
 			_ = windows.CloseHandle(h)
@@ -362,7 +364,7 @@ func dialTransportWithOptions(ctx context.Context, opts DialOptions) (net.Conn, 
 				}
 				return nil, fmt.Errorf("ipc: verify server identity: %w", serr)
 			}
-			if verr := verifyPeer(serverSID, selfSID, opts.peerVerifier); verr != nil {
+			if verr := verifyWindowsServerSID(serverSID, selfSID, opts.peerVerifier); verr != nil {
 				_ = windows.CloseHandle(h)
 				return nil, verr
 			}
