@@ -34,6 +34,7 @@ type AppConfig struct {
 	PathSep        byte
 	OnQueryChanged func(text string)
 	OnHidden       func()
+	ServiceBridge  ServiceBridge
 }
 
 // App coordinates the single shared SearchController, Lifecycle state machine,
@@ -83,6 +84,9 @@ type App struct {
 	hotkeyBinder     HotkeyBinder
 	hotkeyRequester  SetHotkeyRequester
 	themeRequester   func(mode string)
+	serviceBridge    ServiceBridge
+	serviceFeedback  string
+	serviceFeedbackE bool
 
 	// One-shot index completion announcement state, owned by the render thread.
 	nowFn             func() time.Time
@@ -130,6 +134,10 @@ func NewApp(cfg AppConfig) *App {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	svcBridge := cfg.ServiceBridge
+	if svcBridge == nil {
+		svcBridge = defaultServiceBridge()
+	}
 	a := &App{
 		host:           cfg.Host,
 		opener:         cfg.Opener,
@@ -140,6 +148,7 @@ func NewApp(cfg AppConfig) *App {
 		lastVisLast:    -1,
 		onQueryChanged: cfg.OnQueryChanged,
 		onHidden:       cfg.OnHidden,
+		serviceBridge:  svcBridge,
 	}
 	a.listState.RowHeight = 30
 
