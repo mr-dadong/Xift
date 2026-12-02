@@ -370,3 +370,84 @@ func TestDialRetriesWhenServerInstanceVanishes(t *testing.T) {
 	}
 	_ = conn.Close()
 }
+
+func TestWindowsPipeServiceDACLAllowsSingleAuthorizedSID(t *testing.T) {
+	ep := uniqueTestPipeName(t)
+	// Use LocalSystem (S-1-5-18) as a distinct valid SID from the unprivileged
+	// test runner so the DACL contains two exact allow ACEs (owner + allowed).
+	ln, err := ListenWithOptions(ListenOptions{
+		Endpoint:         ep,
+		AllowedClientSID: windowsLocalSystemSID,
+	})
+	if err != nil {
+		t.Fatalf("ListenWithOptions: %v", err)
+	}
+	defer ln.Close()
+
+	wl := ln.(*winPipeListener)
+	wl.mu.Lock()
+	h := wl.nextPipe
+	wl.mu.Unlock()
+	sd, err := windows.GetSecurityInfo(
+		h,
+		windows.SE_KERNEL_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION,
+	)
+	if err != nil {
+		t.Fatalf("GetSecurityInfo: %v", err)
+	}
+	sddl := sd.String()
+	if !strings.Contains(sddl, "D:P(") {
+		t.Fatalf("SDDL missing protected DACL: %s", sddl)
+	}
+	if !strings.Contains(sddl, ";;;SY)") && !strings.Contains(sddl, windowsLocalSystemSID) {
+		t.Fatalf("SDDL missing authorized SID %s: %s", windowsLocalSystemSID, sddl)
+	}
+	for _, forbidden := range []string{";;;WD)", ";;;AU)", ";;;BU)", ";;;AN)"} {
+		if strings.Contains(sddl, forbidden) {
+			t.Fatalf("SDDL grants forbidden broad principal %s: %s", forbidden, sddl)
+		}
+	}
+}
+
+func TestWindowsPipeServiceDACLRejectsBroadAndInvalidSIDs(t *testing.T) {
+	for _, bad := range []string{"S-1-1-0", "S-1-5-7", "S-1-5-11", "S-1-5-32-545", "not-a-sid", "WD"} {
+		ep := uniqueTestPipeName(t)
+		ln, err := ListenWithOptions(ListenOptions{
+			Endpoint:         ep,
+			AllowedClientSID: bad,
+		})
+		if err == nil {
+			_ = ln.Close()
+			t.Fatalf("ListenWithOptions(AllowedClientSID=%q) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestWindowsPipeMutualAuthLocalSystemAndAllowedClient(t *testing.T) {
+	const (
+		userA = "S-1-5-21-1000-2000-3000-1001"
+		userB = "S-1-5-21-1000-2000-3000-1002"
+	)
+	// Server running as LocalSystem with AllowedClientSID=userA:
+	if err := verifyWindowsClientSID(windowsLocalSystemSID, windowsLocalSystemSID, userA, nil); err != nil {
+		t.Fatalf("server should accept self: %v", err)
+	}
+	if err := verifyWindowsClientSID(userA, windowsLocalSystemSID, userA, nil); err != nil {
+		t.Fatalf("server should accept authorized userA: %v", err)
+	}
+	if err := verifyWindowsClientSID(userB, windowsLocalSystemSID, userA, nil); !errors.Is(err, ErrPeerIdentityMismatch) {
+		t.Fatalf("server verify(userB) = %v, want ErrPeerIdentityMismatch", err)
+	}
+
+	// Client running as userA:
+	if err := verifyWindowsServerSID(userA, userA, nil); err != nil {
+		t.Fatalf("client should accept same-user server: %v", err)
+	}
+	if err := verifyWindowsServerSID(windowsLocalSystemSID, userA, nil); err != nil {
+		t.Fatalf("client should accept LocalSystem service server: %v", err)
+	}
+	if err := verifyWindowsServerSID(userB, userA, nil); !errors.Is(err, ErrPeerIdentityMismatch) {
+		t.Fatalf("client verify(impostor userB) = %v, want ErrPeerIdentityMismatch", err)
+	}
+}

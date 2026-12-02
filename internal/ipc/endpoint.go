@@ -30,8 +30,12 @@ type Listener interface {
 
 // ListenOptions configures transport-level IPC listening.
 type ListenOptions struct {
-	Endpoint     string
-	peerVerifier func(peerID, selfID string) error
+	Endpoint string
+	// AllowedClientSID optionally authorizes one specific Windows user SID in
+	// addition to the listener's own SID (used when the read-only daemon runs
+	// as the optional LocalSystem Windows service). Ignored on non-Windows.
+	AllowedClientSID string
+	peerVerifier     func(peerID, selfID string) error
 }
 
 // DialOptions configures transport-level IPC dialing.
@@ -48,6 +52,11 @@ func DefaultEndpoint() (string, error) {
 // Listen starts a same-user IPC listener on endpoint (or DefaultEndpoint if empty).
 func Listen(endpoint string) (Listener, error) {
 	return listenWithOptions(ListenOptions{Endpoint: endpoint})
+}
+
+// ListenWithOptions starts an IPC listener configured by opts.
+func ListenWithOptions(opts ListenOptions) (Listener, error) {
+	return listenWithOptions(opts)
 }
 
 // DialTransport connects to a same-user IPC endpoint (or DefaultEndpoint if empty)
