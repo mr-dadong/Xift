@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"golang.org/x/sys/windows"
@@ -110,9 +111,6 @@ func (p *Provider) scanDirectoryTopDown(
 		}
 	}
 	mode := vol.EffectiveScanMode()
-	rules := p.pruner.Rules()
-	rootStack := filter.NewIgnoreStack(rules.CaseInsensitive(), rules.GitignoreIgnoreFiles())
-
 	workers := provider.ResolveWorkers(p.opts.Workers)
 
 	scanCtx, cancel := context.WithCancel(ctx)
@@ -120,7 +118,7 @@ func (p *Provider) scanDirectoryTopDown(
 
 	var (
 		qMu      sync.Mutex
-		queue    = []scanDirJob{{diskDir: cleanRoot, relDir: "", parentKey: rootKey, depth: 1, ignoreStack: rootStack}}
+		queue    = []scanDirJob{{diskDir: cleanRoot, relDir: "", parentKey: rootKey, depth: 1}}
 		inFlight = 1
 		qCond    = sync.NewCond(&qMu)
 
@@ -138,18 +136,16 @@ func (p *Provider) scanDirectoryTopDown(
 		})
 	}
 
-	enqueue := func(job scanDirJob) {
+	enqueueBatch := func(jobs []scanDirJob) {
+		if len(jobs) == 0 {
+			return
+		}
 		qMu.Lock()
-		queue = append(queue, job)
-		inFlight++
-		qCond.Signal()
-		qMu.Unlock()
-	}
-
-	finishOne := func() {
-		qMu.Lock()
-		inFlight--
-		if inFlight == 0 {
+		queue = append(queue, jobs...)
+		inFlight += len(jobs)
+		if len(jobs) == 1 {
+			qCond.Signal()
+		} else {
 			qCond.Broadcast()
 		}
 		qMu.Unlock()
@@ -177,9 +173,23 @@ func (p *Provider) scanDirectoryTopDown(
 				restore := provider.SetLowPriorityThread()
 				defer restore()
 			}
-			buf := newBatchDirBuf(batchDirBufSize)
+			scratch := workerScratch{
+				buf:       newBatchDirBuf(batchDirBufSize),
+				raw:       make([]batchDirEntry, 0, 128),
+				entries:   make([]scannedDirEntry, 0, 128),
+				names:     make([]string, 0, 128),
+				childJobs: make([]scanDirJob, 0, 32),
+			}
+			hasPrev := false
 			for {
 				qMu.Lock()
+				if hasPrev {
+					inFlight--
+					if inFlight == 0 {
+						qCond.Broadcast()
+					}
+					hasPrev = false
+				}
 				for len(queue) == 0 && inFlight > 0 && scanCtx.Err() == nil {
 					qCond.Wait()
 				}
@@ -191,10 +201,10 @@ func (p *Provider) scanDirectoryTopDown(
 				queue = queue[:len(queue)-1]
 				qMu.Unlock()
 
-				if err := p.processWindowsDir(scanCtx, vol, cleanRoot, mode, job, buf, writer, enqueue); err != nil {
+				if err := p.processWindowsDir(scanCtx, vol, cleanRoot, mode, job, &scratch, writer, enqueueBatch); err != nil {
 					setErr(err)
 				}
-				finishOne()
+				hasPrev = true
 			}
 		}()
 	}
@@ -206,7 +216,33 @@ func (p *Provider) scanDirectoryTopDown(
 	return ctx.Err()
 }
 
-// processWindowsDir expands one directory: enumerate, prune, emit, and queue
+// workerScratch holds per-worker reusable slices so hot-path directory
+// expansion avoids allocating fresh entry/name/child slices on every directory.
+type workerScratch struct {
+	buf       []byte
+	raw       []batchDirEntry
+	entries   []scannedDirEntry
+	names     []string
+	childJobs []scanDirJob
+}
+
+func dirNeedsIgnoreScope(names []string, caseInsensitive bool) bool {
+	if filter.DetectProjectRoot(names, caseInsensitive) {
+		return true
+	}
+	for _, n := range names {
+		if caseInsensitive {
+			if strings.EqualFold(n, ".gitignore") || strings.EqualFold(n, ".xiftignore") {
+				return true
+			}
+		} else if n == ".gitignore" || n == ".xiftignore" {
+			return true
+		}
+	}
+	return false
+}
+
+// processWindowsDir expands one directory: enumerate, prune, emit, and batch-queue
 // surviving child directories.
 func (p *Provider) processWindowsDir(
 	ctx context.Context,
@@ -214,15 +250,15 @@ func (p *Provider) processWindowsDir(
 	cleanRoot string,
 	mode provider.ScanMode,
 	job scanDirJob,
-	buf []byte,
+	scratch *workerScratch,
 	writer provider.SegmentWriter,
-	enqueue func(scanDirJob),
+	enqueueBatch func([]scanDirJob),
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	var entries []scannedDirEntry
+	entries := scratch.entries[:0]
 	if mode == provider.ScanModeBatch {
 		h, err := openBatchDir(job.diskDir)
 		if err != nil {
@@ -241,14 +277,16 @@ func (p *Provider) processWindowsDir(
 				return err
 			}
 		}
-		raw, err := readDirBatchHandle(h, buf)
+		raw, err := readDirBatchHandleInto(h, scratch.buf, scratch.raw)
+		scratch.raw = raw
 		if err != nil {
+			clear(raw)
 			return tolerateDirError(job, cleanRoot, err)
 		}
-		entries = make([]scannedDirEntry, 0, len(raw))
 		for i := range raw {
 			entries = append(entries, batchEntryToScanned(job.relDir, &raw[i]))
 		}
+		clear(raw)
 	} else {
 		if job.self != nil {
 			if err := writeDeferredDir(writer, vol, job, 0); err != nil {
@@ -259,18 +297,35 @@ func (p *Provider) processWindowsDir(
 		if err != nil {
 			return tolerateDirError(job, cleanRoot, err)
 		}
-		entries = make([]scannedDirEntry, 0, len(ents))
 		for _, ent := range ents {
 			entries = append(entries, basicEntryToScanned(job, ent))
 		}
 	}
+	scratch.entries = entries
+	defer clear(entries)
 
-	names := make([]string, len(entries))
+	names := scratch.names[:0]
 	for i := range entries {
-		names[i] = entries[i].name
+		names = append(names, entries[i].name)
 	}
-	scope := p.pruner.EnterDirIgnoreScope(job.ignoreStack, job.diskDir, job.relDir, names)
-	defer job.ignoreStack.RestoreScope(scope)
+	scratch.names = names
+	defer clear(names)
+
+	stack := job.ignoreStack
+	rules := p.pruner.Rules()
+	if stack == nil && dirNeedsIgnoreScope(names, rules.CaseInsensitive()) {
+		stack = filter.NewIgnoreStack(rules.CaseInsensitive(), rules.GitignoreIgnoreFiles())
+	}
+	if stack != nil {
+		scope := p.pruner.EnterDirIgnoreScope(stack, job.diskDir, job.relDir, names)
+		defer stack.RestoreScope(scope)
+	}
+
+	childJobs := scratch.childJobs[:0]
+	defer func() {
+		clear(childJobs)
+		scratch.childJobs = childJobs[:0]
+	}()
 
 	for i := range entries {
 		if err := ctx.Err(); err != nil {
@@ -291,13 +346,13 @@ func (p *Provider) processWindowsDir(
 		}
 
 		if e.isDir {
-			dec := p.pruner.EvalTopDownDir(vol.VolID, e.key, e.name, relPath, job.depth, job.parentSystem, job.ignoreStack)
+			dec := p.pruner.EvalTopDownDir(vol.VolID, e.key, e.name, relPath, job.depth, job.parentSystem, stack)
 			if !dec.Keep {
 				continue
 			}
 			flags := dec.Flags | extraFlags
 			descend := dec.Descend
-			if descend && job.foldBoundary && !p.pruner.Rules().IsKeepTarget(relPath) {
+			if descend && job.foldBoundary && !rules.IsKeepTarget(relPath) {
 				// A fold-boundary subtree is still folded: only the ancestor chain
 				// of a whitelisted path may continue, everything else is a shell.
 				descend = false
@@ -308,13 +363,17 @@ func (p *Provider) processWindowsDir(
 				// Defer the record to the child's own expansion: it then uses the
 				// authoritative handle timestamp, which keeps repeated scans of an
 				// unchanged tree byte-identical.
-				enqueue(scanDirJob{
+				var childStack *filter.IgnoreStack
+				if stack != nil {
+					childStack = stack.Clone()
+				}
+				childJobs = append(childJobs, scanDirJob{
 					diskDir:      filepath.Join(job.diskDir, e.name),
 					relDir:       relPath,
 					parentKey:    e.key,
 					depth:        job.depth + 1,
 					parentSystem: (dec.Flags & storage.FlagSystem) != 0,
-					ignoreStack:  job.ignoreStack.Clone(),
+					ignoreStack:  childStack,
 					foldBoundary: job.foldBoundary || dec.FoldBoundary,
 					self: &pendingDirRecord{
 						key:       e.key,
@@ -326,10 +385,7 @@ func (p *Provider) processWindowsDir(
 				})
 				continue
 			}
-			// Folded shell or reparse point: no expansion, write it now. The batch
-			// listing already carries the directory's mtime, so the shell is
-			// emitted without a second open; an extra CreateFile here only to
-			// re-read a timestamp would cost one round-trip per folded directory.
+			// Folded shell or reparse point: no expansion, write it now.
 			if err := writer.WriteRecord(provider.ScanRecord{
 				VolID:     vol.VolID,
 				NodeKey:   e.key,
@@ -343,7 +399,7 @@ func (p *Provider) processWindowsDir(
 			continue
 		}
 
-		dec := p.pruner.EvalTopDownFile(e.name, relPath, job.parentSystem, job.ignoreStack)
+		dec := p.pruner.EvalTopDownFile(e.name, relPath, job.parentSystem, stack)
 		if !dec.Keep {
 			continue
 		}
@@ -358,6 +414,10 @@ func (p *Provider) processWindowsDir(
 		}); err != nil {
 			return err
 		}
+	}
+
+	if len(childJobs) > 0 {
+		enqueueBatch(childJobs)
 	}
 	return nil
 }
