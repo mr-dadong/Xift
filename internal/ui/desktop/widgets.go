@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -281,29 +282,80 @@ func kbdCap(c *ui.Context, keyText string, pal palette) {
 		})
 }
 
-// scanningSweepBar renders a continuously animated luminous scanner beam for
-// indeterminate indexing progress without fabricating a fake percentage.
-func scanningSweepBar(c *ui.Context, pal palette) {
+// scanProgressFraction computes a smooth, monotonic forward-advancing visual
+// fill ratio in [0.08, 0.95] from real volume position and indexed node count.
+// It never displays a numeric percentage and never moves backward as indexing
+// progresses.
+func scanProgressFraction(snap SearchSnapshot) float32 {
+	const (
+		minFill = 0.08
+		maxFill = 0.95
+	)
+	nodeCrawl := 0.88 * (1 - math.Exp(-float64(snap.IndexedNodes)/350000.0))
+	var frac float64
+	if n := len(snap.Volumes); n > 0 {
+		pos := indexVolumePosition(snap)
+		if pos <= 0 {
+			pos = 1
+		}
+		if pos > n {
+			pos = n
+		}
+		completed := float64(pos-1) / float64(n)
+		slice := 1.0 / float64(n)
+		frac = completed + slice*nodeCrawl
+	} else {
+		frac = nodeCrawl
+	}
+	if frac < minFill {
+		frac = minFill
+	}
+	if frac > maxFill {
+		frac = maxFill
+	}
+	return float32(frac)
+}
+
+// scanningSweepBar renders a clean, silky unidirectional forward-advancing
+// progress bar with a smooth left-to-right luminous sheen clipped cleanly
+// inside the rounded fill (no ping-pong bounce, no protruding tip, no fake %).
+func scanningSweepBar(c *ui.Context, snap SearchSnapshot, pal palette) {
 	track := ui.Box(c).
 		FillWidth().
-		Height(4).
-		Radius(2).
+		Height(6).
+		Radius(3).
 		Clip().
 		Background(pal.chipBG)
-	t := track.Loop("scan-sweep", 1800*time.Millisecond, ui.Bounce(ui.EaseInOut))
+	pct := track.AnimateTo("scan-fill", scanProgressFraction(snap)*100, ui.Smooth)
 	track.Children(func() {
-		ui.Box(c).
-			WidthPercent(36).
+		fill := ui.Box(c).
+			WidthPercent(pct).
 			FillHeight().
-			Radius(2).
+			Radius(3).
+			Clip().
 			LinearGradient(ui.LinearGradient{
 				Angle: 90,
 				Stops: []ui.GradientStop{
 					{At: 0, Color: pal.accent},
-					{At: 0.5, Color: pal.shimmerHi},
-					{At: 1, Color: pal.accent},
+					{At: 1, Color: pal.shimmerHi},
 				},
-			}).
-			TranslatePercent(178*t, 0)
+			})
+		wave := fill.Loop("scan-wave", 1400*time.Millisecond, ui.EaseInOut)
+		fill.Children(func() {
+			// Wide, soft unidirectional sheen gliding smoothly left -> right.
+			ui.Box(c).
+				WidthPercent(55).
+				FillHeight().
+				Opacity(0.45).
+				LinearGradient(ui.LinearGradient{
+					Angle: 90,
+					Stops: []ui.GradientStop{
+						{At: 0, Color: ui.Transparent},
+						{At: 0.5, Color: pal.onAccent},
+						{At: 1, Color: ui.Transparent},
+					},
+				}).
+				TranslatePercent(-100+285*wave, 0)
+		})
 	})
 }

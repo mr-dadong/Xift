@@ -9,10 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+)
+
+var (
+	modKernel32Svc                  = windows.NewLazySystemDLL("kernel32.dll")
+	procGetNamedPipeServerProcessId = modKernel32Svc.NewProc("GetNamedPipeServerProcessId")
 )
 
 // CurrentUserSID returns the Windows SID string of the current process user.
@@ -128,10 +134,53 @@ func Install(cfg InstallConfig) error {
 	}
 	defer s.Close()
 
+	// Release the per-user Named Pipe if an unprivileged `xift daemon` child is
+	// currently holding it, otherwise the new LocalSystem service would hit
+	// ErrEndpointInUse and exit immediately.
+	stopCompetingPipeServer(cfg.Endpoint, 3*time.Second)
+
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("service: start %s: %w", Name, err)
 	}
 	return nil
+}
+
+// stopCompetingPipeServer finds any existing local process listening on
+// endpoint (typically the tray host's unprivileged daemon child) and stops it
+// so the newly installed LocalSystem service can bind the same Named Pipe.
+func stopCompetingPipeServer(endpoint string, timeout time.Duration) {
+	if endpoint == "" {
+		return
+	}
+	namePtr, err := windows.UTF16PtrFromString(endpoint)
+	if err != nil {
+		return
+	}
+	hPipe, err := windows.CreateFile(
+		namePtr,
+		windows.GENERIC_READ|windows.GENERIC_WRITE,
+		0,
+		nil,
+		windows.OPEN_EXISTING,
+		0,
+		0,
+	)
+	if err != nil {
+		return
+	}
+	var pid uint32
+	r1, _, _ := procGetNamedPipeServerProcessId.Call(uintptr(hPipe), uintptr(unsafe.Pointer(&pid)))
+	_ = windows.CloseHandle(hPipe)
+	if r1 == 0 || pid == 0 || int(pid) == os.Getpid() {
+		return
+	}
+	hProc, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(hProc)
+	_ = windows.TerminateProcess(hProc, 0)
+	_, _ = windows.WaitForSingleObject(hProc, uint32(timeout.Milliseconds()))
 }
 
 // Uninstall stops and removes XiftIndexService from Windows SCM.
