@@ -75,8 +75,16 @@ func TestReadDirBatchMatchesPerEntryMetadata(t *testing.T) {
 		// after the directory's contents change. File timestamps must match
 		// exactly, because the listing entry is updated when the handle closes.
 		if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-			if diff := batchEnt.mtime - modTime; diff > 5_000_000 || diff < -5_000_000 {
-				t.Errorf("%q: directory mtime = %d, want %d (drift %dns > 5ms)", name, batchEnt.mtime, modTime, diff)
+			// 5ms is the contract on an idle machine; under the race detector the
+			// instrumentation slows the enumeration itself, which widens the window
+			// in which the directory index may still lag the MFT record.
+			drift := int64(5_000_000)
+			if raceEnabled {
+				drift = int64(50_000_000)
+			}
+			if diff := batchEnt.mtime - modTime; diff > drift || diff < -drift {
+				t.Errorf("%q: directory mtime = %d, want %d (drift %dns > %dns, race=%t)",
+					name, batchEnt.mtime, modTime, diff, drift, raceEnabled)
 			}
 		} else if batchEnt.mtime != modTime {
 			t.Errorf("%q: mtime = %d, want %d", name, batchEnt.mtime, modTime)

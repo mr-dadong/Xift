@@ -127,9 +127,15 @@ func TestSelfDataDirNeverIndexedEndToEnd(t *testing.T) {
 		t.Fatalf("%d unseen nodes were indexed under the excluded data dir", live)
 	}
 
-	// Idle rotation collapses the log once writes stop.
+	// Idle rotation collapses the log once writes stop. The window is generous
+	// because the idle worker only fires after its own quiet period; under the
+	// race detector that period and the scheduling around it both stretch.
+	idleWindow := 5 * time.Second
+	if raceEnabled {
+		idleWindow = 30 * time.Second
+	}
 	baseline := store.WALRotations()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(idleWindow)
 	for time.Now().Before(deadline) {
 		if store.WALRotations() > baseline {
 			break
