@@ -217,6 +217,26 @@ func (s *Store) contentLocked(segIdx int, local uint32) ([]byte, bool) {
 	return buf, true
 }
 
+// DocBySegmentID resolves a document header by segment id and local index.
+//
+// Callers hold segment ids - that is what AddSegmentID returns - while Doc takes a
+// position in the live segment list, and those two part ways as soon as a merge has
+// replaced segments.
+func (s *Store) DocBySegmentID(segID uint32, local uint32) (DocRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.segs {
+		if s.segs[i].meta.ID != segID {
+			continue
+		}
+		if local >= s.segs[i].meta.Docs {
+			return DocRecord{}, false
+		}
+		return s.docLocked(i, local)
+	}
+	return DocRecord{}, false
+}
+
 func (s *Store) docLocked(segIdx int, local uint32) (DocRecord, bool) {
 	seg := s.segs[segIdx]
 	if local >= seg.meta.Docs {
