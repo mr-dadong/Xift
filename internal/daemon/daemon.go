@@ -69,10 +69,34 @@ func Run(ctx context.Context, cfg Config) error {
 	var runMark *runState
 	var watch *liveWatch
 
+	// The catch-up plan is computed before the content index opens: it is the only
+	// thing that knows which volumes could not be resumed, and that decides which
+	// whitelisted roots still need a validation pass.
+	var plan map[uint16]catchUpPlan
+	var validation ValidationPolicy
+	if cfg.Watch != nil {
+		var mark *runState
+		plan, mark = prepareCatchUp(cfg.Watch, prev, prevUnusable, store, dataDir, time.Now(), cfg.OnHealError)
+		runMark = mark
+		validation.WatchedVolumes = make([]string, 0, len(cfg.Watch.Volumes))
+		for _, vol := range cfg.Watch.Volumes {
+			validation.WatchedVolumes = append(validation.WatchedVolumes, vol.RootPath)
+			if plan[vol.VolID].Stale != "" {
+				validation.StaleVolumes = append(validation.StaleVolumes, vol.RootPath)
+			}
+		}
+	} else {
+		// No watcher means no staleness signal and no event replay: every root is
+		// validated, which is what the zero-value policy already says.
+		validation.All = true
+	}
+
 	var l2p *L2Pipeline
 	if cfg.L2 != nil {
 		var err error
-		l2p, err = OpenL2Pipeline(ctx, dataDir, store, *cfg.L2)
+		l2cfg := *cfg.L2
+		l2cfg.Validation = validation
+		l2p, err = OpenL2Pipeline(ctx, dataDir, store, l2cfg)
 		if err != nil {
 			_ = ln.Close()
 			return err
@@ -129,8 +153,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}()
 
 	if cfg.Watch != nil {
-		plan, mark := prepareCatchUp(cfg.Watch, prev, prevUnusable, store, dataDir, time.Now(), cfg.OnHealError)
-		runMark = mark
 		wc := *cfg.Watch
 		wc.CatchUp = plan
 		watch, err = startLiveWatch(ctx, store, wc, l2p)
