@@ -55,7 +55,7 @@ func (a *App) renderSettingsModal(c *ui.Context, pal palette) {
 			Transition(modalPanelMotion)
 
 		ui.Column(c).Fill().Children(func() {
-			renderSettingsHeader(c, pal)
+			a.renderSettingsHeader(c, pal)
 			ui.Row(c).Fill().Grow(1).Children(func() {
 				a.renderSettingsNav(c, pal)
 				a.renderSettingsDetail(c, pal)
@@ -64,15 +64,21 @@ func (a *App) renderSettingsModal(c *ui.Context, pal palette) {
 	})
 }
 
-// renderSettingsHeader draws the dialog title row.
-func renderSettingsHeader(c *ui.Context, pal palette) {
+// renderSettingsHeader draws the dialog title row with the close button.
+//
+// The header takes the App pointer because the close button shares the modal's
+// closing path (ToggleSettings) instead of inventing a second one.
+func (a *App) renderSettingsHeader(c *ui.Context, pal palette) {
 	ui.Row(c).FillWidth().Padding(16, 18).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "设置").FontSize(16).FontWeight(600).TextColor(pal.textStrong).SingleLine()
 		ui.Spacer(c)
-		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-			kbdCap(c, "Esc", pal)
-			ui.Text(c, "关闭").FontSize(11).TextColor(pal.textFaint).SingleLine()
-		})
+		// A visible close control next to the title, sharing the modal's
+		// closing path (ToggleSettings) instead of inventing a second one.
+		// The vector icon carries the button's label for clicks and for
+		// assistive technology.
+		if iconButton(c, svgClose, "关闭设置", false, pal).Clicked() {
+			a.ToggleSettings()
+		}
 	})
 	ui.Divider(c)
 }

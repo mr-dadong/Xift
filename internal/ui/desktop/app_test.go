@@ -202,8 +202,17 @@ func TestAppNoSelectionExecutesNoFileOperation(t *testing.T) {
 	}
 }
 
-func TestAppEscapeHidesAndDuplicateInvokeOnlyFocuses(t *testing.T) {
-	app, host, _, _ := newTestAppWithRows(t, nil)
+// TestAppEscapeDoesNothingOnMainWindow pins the window-level Escape
+// semantic: on the main window, with settings closed, Escape must leave
+// the window visible and the search state untouched, however many times
+// it is pressed. Hiding stays with the title-bar close button and the
+// system close gesture.
+func TestAppEscapeDoesNothingOnMainWindow(t *testing.T) {
+	rows := []ipc.ViewportRow{
+		{NodeID: 1, Name: "报告_1.pdf", Path: `C:\docs\报告_1.pdf`},
+		{NodeID: 2, Name: "报告_2.pdf", Path: `C:\docs\报告_2.pdf`},
+	}
+	app, host, _, _ := newTestAppWithRows(t, rows)
 
 	app.ShowMain()
 	app.ShowMain()
@@ -214,9 +223,32 @@ func TestAppEscapeHidesAndDuplicateInvokeOnlyFocuses(t *testing.T) {
 		t.Fatalf("expected second ShowMain to focus existing window, showCalls=%d mode=%v", host.showCalls, app.ActiveMode())
 	}
 
-	app.HandleEscape()
-	if app.ActiveMode() != ModeNone || host.hideCalls != 1 {
-		t.Fatalf("Escape must hide active window, mode=%v hideCalls=%d", app.ActiveMode(), host.hideCalls)
+	app.SetQueryInput("报告")
+	app.SelectRow(1)
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+	waitForCondition(t, 2*time.Second, func() bool {
+		return len(app.SearchSnapshot().Rows) == 2
+	})
+	app.SelectRow(1)
+	tt.Frame()
+
+	hideBefore := host.hideCalls
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	if host.hideCalls != hideBefore {
+		t.Errorf("Escape on the main window hid it: hideCalls %d -> %d", hideBefore, host.hideCalls)
+	}
+	if app.ActiveMode() != ModeMain {
+		t.Errorf("Escape on the main window left mode = %v, want ModeMain", app.ActiveMode())
+	}
+	if got := app.QueryInput(); got != "报告" {
+		t.Errorf("Escape changed the query to %q", got)
+	}
+	if got := app.SelectedIndex(); got != 1 {
+		t.Errorf("Escape changed the selection to %d, want 1", got)
 	}
 }
 

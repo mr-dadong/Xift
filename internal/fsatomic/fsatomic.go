@@ -157,9 +157,10 @@ func syncDir(dir string) {
 // while a replacement is in flight; ReadFileStable retries that transient
 // os.ErrNotExist under two budgets:
 //
-//   - while a matching replacement temp (".<base>-*.tmp") is visible the
-//     writer is known to be mid-publish, so the wait is bounded by
-//     renameWindowBudget+replacementWaitBudget — a file-system filter can
+//   - while a replacement is visible — a matching temp (".<base>-*.tmp"), or
+//     the target itself moved aside (".aside") by a filter-rejected publish —
+//     the writer is known to be mid-publish, so the wait is bounded by
+//     renameWindowBudget+replacementWaitBudget; a file-system filter can
 //     stretch the publish window far past the bare-absence window;
 //   - without a visible replacement only renameWindowBudget applies, so a
 //     genuinely missing file still returns after one re-read.
@@ -182,7 +183,7 @@ func ReadFileStable(name string) ([]byte, error) {
 			absenceDeadline = now.Add(renameWindowBudget)
 			inflightDeadline = now.Add(renameWindowBudget + replacementWaitBudget)
 		}
-		if hasReplacementTemp(name) {
+		if ReplacementInFlight(name) {
 			if now.Before(inflightDeadline) {
 				wait()
 				continue
@@ -200,7 +201,7 @@ func ReadFileStable(name string) ([]byte, error) {
 		if retryErr == nil || !errors.Is(retryErr, os.ErrNotExist) {
 			return data, retryErr
 		}
-		if hasReplacementTemp(name) {
+		if ReplacementInFlight(name) {
 			wait()
 			continue
 		}

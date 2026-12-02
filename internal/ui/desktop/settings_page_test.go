@@ -305,22 +305,36 @@ func TestSettingsEscapeClosesModalWithoutHidingWindow(t *testing.T) {
 	}
 }
 
-func TestEscapeStillHidesWindowWhenSettingsClosed(t *testing.T) {
+// TestEscapeAfterSettingsClosedStillShowsWindow pins that closing the
+// settings modal with Escape does not arm the same key to hide the window:
+// the next Escape, with the modal gone, must leave the window visible too.
+func TestEscapeAfterSettingsClosedStillShowsWindow(t *testing.T) {
 	app, host, _, _ := newTestAppWithRows(t, nil)
 	app.ShowMain()
 	tt := ui.NewTester(app.renderView, 900, 560)
 	tt.Frame()
 
-	if app.SettingsOpen() {
-		t.Fatal("settings open before Escape")
+	app.ToggleSettings()
+	tt.Frame()
+	if !app.SettingsOpen() {
+		t.Fatal("settings did not open")
 	}
-	tt.Key(0, ui.KeyEscape)
 
-	if app.ActiveMode() != ModeNone {
-		t.Errorf("Escape with settings closed left mode = %v, want ModeNone", app.ActiveMode())
+	hideBefore := host.hideCalls
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.SettingsOpen() {
+		t.Fatal("the first Escape did not close the settings modal")
 	}
-	if host.hideCalls == 0 {
-		t.Error("Escape with settings closed did not hide the window")
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	if host.hideCalls != hideBefore {
+		t.Errorf("Escape after closing settings hid the window: hideCalls %d -> %d", hideBefore, host.hideCalls)
+	}
+	if app.ActiveMode() != ModeMain {
+		t.Errorf("window mode after Escape = %v, want ModeMain", app.ActiveMode())
 	}
 }
 
@@ -657,5 +671,37 @@ func TestIndexPresenceSettingsDegradesWithoutOptionalFields(t *testing.T) {
 		if tester.HasText(absent) {
 			t.Fatalf("texts = %v, row %q must be omitted without the optional field", tester.Texts(), absent)
 		}
+	}
+}
+
+func TestSettingsCloseButtonClosesModalWithoutHidingWindow(t *testing.T) {
+	app, host, _, _ := newTestAppWithRows(t, nil)
+	app.ShowMain()
+	tt := ui.NewTester(app.renderView, 900, 560)
+	tt.Frame()
+
+	app.ToggleSettings()
+	tt.Frame()
+	if !app.SettingsOpen() {
+		t.Fatal("settings did not open")
+	}
+	if !tt.HasText("关闭设置") {
+		t.Fatalf("settings modal shows no visible close control, texts=%v", tt.Texts())
+	}
+
+	hideBefore := host.hideCalls
+	if err := tt.Click("关闭设置"); err != nil {
+		t.Fatalf("clicking the close button: %v", err)
+	}
+	tt.Frame()
+
+	if app.SettingsOpen() {
+		t.Error("the close button did not close the settings modal")
+	}
+	if host.hideCalls != hideBefore {
+		t.Errorf("the close button hid the window: hideCalls %d -> %d", hideBefore, host.hideCalls)
+	}
+	if app.ActiveMode() != ModeMain {
+		t.Errorf("window mode after closing = %v, want ModeMain", app.ActiveMode())
 	}
 }

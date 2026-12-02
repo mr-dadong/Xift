@@ -320,11 +320,6 @@ func (a *App) Hide() {
 	a.lifecycle.Hide()
 }
 
-// HandleEscape hides the active window.
-func (a *App) HandleEscape() {
-	a.lifecycle.Hide()
-}
-
 // Quit stops timers, releases rendering resources, and closes IPC connections.
 func (a *App) Quit() {
 	a.lifecycle.Quit()
@@ -730,9 +725,6 @@ func (a *App) renderView(c *ui.Context) {
 }
 
 func (a *App) registerCommonShortcuts(c *ui.Context) {
-	c.OnWindowShortcut(0, ui.KeyEscape, func() {
-		a.HandleEscape()
-	})
 	c.OnWindowShortcut(0, ui.KeyDown, func() {
 		a.MoveSelection(1)
 	})
