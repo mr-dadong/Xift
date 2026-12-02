@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,26 @@ type L2Config struct {
 	CacheBytes   int64
 	Debounce     time.Duration
 	BatchDocs    int
+	// Validation decides which whitelisted roots get a pass when the pipeline
+	// opens. The zero value validates every root, which is also the right answer
+	// when nothing else can refresh the content index.
+	Validation ValidationPolicy
+}
+
+// ValidationPolicy scopes the start-up validation pass.
+//
+// A root under a stale volume needs a pass: no event will ever report what
+// changed while the daemon was down. A root under a volume whose index could be
+// resumed does not: the downtime's events are replayed into the watcher and reach
+// L2 like live ones. A root under no watched volume is validated, because there is
+// nothing to prove it is current.
+type ValidationPolicy struct {
+	// All validates every root - used when live watch is off.
+	All bool
+	// StaleVolumes are the volume roots whose index could not be resumed.
+	StaleVolumes []string
+	// WatchedVolumes are every volume root the watcher serves.
+	WatchedVolumes []string
 }
 
 // L2Pipeline routes kernel events into the L2 content index. HandleBatch only
@@ -118,10 +139,70 @@ func OpenL2Pipeline(parent context.Context, dataDir string, engine *storage.Engi
 		ws.AddRoot(root)
 	}
 	ws.Start(ctx)
-	for _, root := range roots {
-		p.scheduleIndex(root)
-	}
+	p.scheduleStartupValidation(cfg.Validation)
 	return p, nil
+}
+
+// ScheduleStartupValidation decides which whitelisted roots get a validation
+// pass at start-up, and reports how many were scheduled.
+//
+// A root on a volume whose index could be resumed needs no pass: the events from
+// the downtime are replayed into the watcher and reach L2 the same way live ones
+// do. A root on a stale volume does - nothing will ever report those changes. A
+// root that cannot be attributed to a watched volume is validated too, because
+// there is nothing to prove it is current.
+func (p *L2Pipeline) scheduleStartupValidation(policy ValidationPolicy) int {
+	if p == nil {
+		return 0
+	}
+	scheduled := 0
+	for _, root := range p.ws.Roots() {
+		if !rootNeedsValidation(root, policy) {
+			continue
+		}
+		p.scheduleIndex(root)
+		scheduled++
+	}
+	return scheduled
+}
+
+// rootNeedsValidation applies the three-way rule: stale wins, then watched
+// volumes are trusted to their event replay, and anything unattributable is
+// validated (cheap insurance against a content index stuck on old text).
+func rootNeedsValidation(root string, policy ValidationPolicy) bool {
+	if policy.All {
+		return true
+	}
+	if rootUnderAny(root, policy.StaleVolumes) {
+		return true
+	}
+	return !rootUnderAny(root, policy.WatchedVolumes)
+}
+
+func rootUnderAny(root string, volumes []string) bool {
+	for _, vol := range volumes {
+		if vol == "" {
+			continue
+		}
+		if pathUnder(vol, root) {
+			return true
+		}
+	}
+	return false
+}
+
+// pathUnder reports whether child sits inside parent. filepath.Rel is used instead
+// of a string prefix so C://docs2 is not treated as part of C://docs, and a root on
+// another volume is rejected outright.
+func pathUnder(parent, child string) bool {
+	rel, err := filepath.Rel(filepath.Clean(parent), filepath.Clean(child))
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // HandleBatch is a provider.Batcher sink: it filters events to whitelisted
