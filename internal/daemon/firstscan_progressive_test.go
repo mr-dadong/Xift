@@ -133,8 +133,8 @@ func TestFirstScanInterruptKeepsCommittedSegments(t *testing.T) {
 // TestScanQueueBackpressure verifies the enumeration sink blocks when its
 // bounded queue is full and resumes once the writer drains a record.
 func TestScanQueueBackpressure(t *testing.T) {
-	queue := make(chan provider.ScanRecord, 2)
-	sink := scanQueueSink{ctx: context.Background(), ch: queue}
+	queue := make(chan []provider.ScanRecord, 2)
+	sink := newScanQueueSink(context.Background(), queue, 1)
 	rec := provider.ScanRecord{VolID: 1, NodeKey: 1, Name: "x.txt"}
 	if err := sink.WriteRecord(rec); err != nil {
 		t.Fatal(err)
