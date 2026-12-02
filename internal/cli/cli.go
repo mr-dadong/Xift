@@ -516,6 +516,9 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			fmt.Fprintf(stdout, "IndexScanning:    %t\n", out.Index.Scanning)
 			fmt.Fprintf(stdout, "IndexDone:        %t\n", out.Index.Done)
 			fmt.Fprintf(stdout, "IndexedNodes:     %d\n", out.Index.IndexedNodes)
+			if out.Index.CommittedNodes > 0 {
+				fmt.Fprintf(stdout, "CommittedNodes:   %d\n", out.Index.CommittedNodes)
+			}
 			if out.Index.CurrentVolume != "" {
 				fmt.Fprintf(stdout, "IndexVolume:      %s\n", out.Index.CurrentVolume)
 			}

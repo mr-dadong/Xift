@@ -61,6 +61,10 @@ type IndexStatus struct {
 	// fields with the same compatibility rule as Volumes.
 	Workers   int   `json:"workers,omitempty"`
 	ElapsedMS int64 `json:"elapsed_ms,omitempty"`
+	// CommittedNodes is the number of nodes already committed to segments and
+	// therefore queryable, as opposed to IndexedNodes (written this run).
+	// Additive optional field: old clients ignore it, old daemons omit it.
+	CommittedNodes uint64 `json:"committed_nodes,omitempty"`
 }
 
 // VolumeScanStatus is the collection tier chosen for one volume, plus the
