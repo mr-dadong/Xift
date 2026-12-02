@@ -82,8 +82,17 @@ func dirMtimeFromHandle(h windows.Handle) (int64, bool) {
 // every entry with its name, file reference number, size, mtime and attributes
 // from one buffered kernel call sequence.
 func readDirBatchHandle(h windows.Handle, buf []byte) ([]batchDirEntry, error) {
+	return readDirBatchHandleInto(h, buf, nil)
+}
+
+// readDirBatchHandleInto appends decoded directory entries into dst[:0],
+// allowing scan workers to reuse backing arrays across directories.
+func readDirBatchHandleInto(h windows.Handle, buf []byte, dst []batchDirEntry) ([]batchDirEntry, error) {
 	buf = usableBatchBuf(buf)
-	out := make([]batchDirEntry, 0, 64)
+	out := dst[:0]
+	if cap(out) == 0 {
+		out = make([]batchDirEntry, 0, 64)
+	}
 	class := uint32(windows.FileIdBothDirectoryRestartInfo)
 	for {
 		err := windows.GetFileInformationByHandleEx(h, class, &buf[0], uint32(len(buf)))

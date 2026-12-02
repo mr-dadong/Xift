@@ -152,21 +152,98 @@ type scanVolumeResult struct {
 	err    error
 }
 
-// scanQueueSink forwards enumeration records into a bounded per-volume queue.
-// A full queue blocks the enumerator (backpressure instead of unbounded
-// memory), and cancellation unblocks it so a stopped scan never deadlocks.
+// defaultFirstScanChunkSize groups records sent over the per-volume queue to
+// cut channel lock/select overhead by ~500x while keeping the same memory cap.
+const defaultFirstScanChunkSize = 512
+
+// scanQueueSink forwards enumeration records in bounded chunks into a
+// per-volume channel. A full channel blocks the enumerator (backpressure
+// instead of unbounded memory), and cancellation unblocks it cleanly.
 type scanQueueSink struct {
-	ctx context.Context
-	ch  chan<- provider.ScanRecord
+	ctx       context.Context
+	ch        chan<- []provider.ScanRecord
+	chunkSize int
+
+	mu         sync.Mutex
+	buf        []provider.ScanRecord
+	flushTimer *time.Timer
 }
 
-func (s scanQueueSink) WriteRecord(rec provider.ScanRecord) error {
+func newScanQueueSink(ctx context.Context, ch chan<- []provider.ScanRecord, chunkSize int) *scanQueueSink {
+	if chunkSize < 1 {
+		chunkSize = 1
+	}
+	return &scanQueueSink{
+		ctx:       ctx,
+		ch:        ch,
+		chunkSize: chunkSize,
+		buf:       make([]provider.ScanRecord, 0, chunkSize),
+	}
+}
+
+func (s *scanQueueSink) WriteRecord(rec provider.ScanRecord) error {
+	if s.chunkSize == 1 {
+		return s.sendChunk([]provider.ScanRecord{rec})
+	}
+	s.mu.Lock()
+	s.buf = append(s.buf, rec)
+	if len(s.buf) < s.chunkSize {
+		if s.flushTimer == nil {
+			s.flushTimer = time.AfterFunc(10*time.Millisecond, func() {
+				_ = s.Flush()
+			})
+		}
+		s.mu.Unlock()
+		return nil
+	}
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+		s.flushTimer = nil
+	}
+	chunk := s.buf
+	s.buf = make([]provider.ScanRecord, 0, s.chunkSize)
+	s.mu.Unlock()
+	return s.sendChunk(chunk)
+}
+
+func (s *scanQueueSink) Flush() error {
+	s.mu.Lock()
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+		s.flushTimer = nil
+	}
+	if len(s.buf) == 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	chunk := s.buf
+	s.buf = make([]provider.ScanRecord, 0, s.chunkSize)
+	s.mu.Unlock()
+	return s.sendChunk(chunk)
+}
+
+func (s *scanQueueSink) sendChunk(chunk []provider.ScanRecord) error {
 	select {
-	case s.ch <- rec:
+	case s.ch <- chunk:
 		return nil
 	case <-s.ctx.Done():
 		return s.ctx.Err()
 	}
+}
+
+func firstScanChunking(queueCap int) (chunkSize, chanCap int) {
+	if queueCap < 64 {
+		return 1, queueCap
+	}
+	chunkSize = defaultFirstScanChunkSize
+	if chunkSize > queueCap {
+		chunkSize = queueCap
+	}
+	chanCap = queueCap / chunkSize
+	if chanCap < 1 {
+		chanCap = 1
+	}
+	return chunkSize, chanCap
 }
 
 func (f *firstScan) run(ctx context.Context) {
@@ -186,10 +263,11 @@ func (f *firstScan) run(ctx context.Context) {
 	if queueCap <= 0 {
 		queueCap = defaultFirstScanQueueCapacity
 	}
-	queues := make([]chan provider.ScanRecord, len(vols))
+	chunkSize, chanCap := firstScanChunking(queueCap)
+	queues := make([]chan []provider.ScanRecord, len(vols))
 	results := make([]chan scanVolumeResult, len(vols))
 	for i := range vols {
-		queues[i] = make(chan provider.ScanRecord, queueCap)
+		queues[i] = make(chan []provider.ScanRecord, chanCap)
 		results[i] = make(chan scanVolumeResult, 1)
 	}
 
@@ -207,7 +285,11 @@ func (f *firstScan) run(ctx context.Context) {
 			defer enumWG.Done()
 			for _, i := range indexes {
 				vol := vols[i]
-				cursor, err := f.cfg.Provider.FullScan(ctx, vol, scanQueueSink{ctx: ctx, ch: queues[i]})
+				sink := newScanQueueSink(ctx, queues[i], chunkSize)
+				cursor, err := f.cfg.Provider.FullScan(ctx, vol, sink)
+				if err == nil {
+					err = sink.Flush()
+				}
 				results[i] <- scanVolumeResult{cursor: cursor, err: err}
 			}
 		}(group)
@@ -263,30 +345,37 @@ func (f *firstScan) run(ctx context.Context) {
 	f.scanning.Store(false)
 }
 
-// writeVolume drains one volume's queue into its dense writer until the
-// enumerator reports its result. It returns wrote=false when the scan was
+// writeVolume drains one volume's chunked queue into its dense writer until
+// the enumerator reports its result. It returns wrote=false when the scan was
 // cancelled; the caller then aborts and drains the queue.
-func (f *firstScan) writeVolume(ctx context.Context, queue <-chan provider.ScanRecord, result <-chan scanVolumeResult, sw *provider.StorageSegmentWriter) (scanVolumeResult, bool) {
+func (f *firstScan) writeVolume(ctx context.Context, queue <-chan []provider.ScanRecord, result <-chan scanVolumeResult, sw *provider.StorageSegmentWriter) (scanVolumeResult, bool) {
+	writeChunk := func(chunk []provider.ScanRecord) error {
+		for i := range chunk {
+			if err := sw.WriteRecord(chunk[i]); err != nil {
+				return err
+			}
+		}
+		f.indexedNodes.Add(uint64(len(chunk)))
+		return nil
+	}
 	for {
 		select {
-		case rec := <-queue:
-			if err := sw.WriteRecord(rec); err != nil {
+		case chunk := <-queue:
+			if err := writeChunk(chunk); err != nil {
 				f.setLastError(err)
 				f.drainVolume(queue, result)
 				return scanVolumeResult{err: err}, true
 			}
-			f.indexedNodes.Add(1)
 		case res := <-result:
-			// The enumerator finished: every remaining record is already
+			// The enumerator finished: every remaining chunk is already
 			// queued, so the final stragglers can never block.
 			for {
 				select {
-				case rec := <-queue:
-					if err := sw.WriteRecord(rec); err != nil {
+				case chunk := <-queue:
+					if err := writeChunk(chunk); err != nil {
 						f.setLastError(err)
 						return scanVolumeResult{err: err}, true
 					}
-					f.indexedNodes.Add(1)
 				default:
 					return res, true
 				}
@@ -297,9 +386,9 @@ func (f *firstScan) writeVolume(ctx context.Context, queue <-chan provider.ScanR
 	}
 }
 
-// drainVolume discards queued records until the enumerator reports its result,
+// drainVolume discards queued chunks until the enumerator reports its result,
 // keeping a failed or cancelled volume from blocking its enumerator forever.
-func (f *firstScan) drainVolume(queue <-chan provider.ScanRecord, result <-chan scanVolumeResult) {
+func (f *firstScan) drainVolume(queue <-chan []provider.ScanRecord, result <-chan scanVolumeResult) {
 	for {
 		select {
 		case <-queue:
