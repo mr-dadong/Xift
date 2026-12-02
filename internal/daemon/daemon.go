@@ -18,6 +18,9 @@ import (
 type Config struct {
 	DataDir  string
 	Endpoint string
+	// AllowedClientSID optionally authorizes one Windows user SID in addition
+	// to the daemon's own SID when running as the LocalSystem read-only service.
+	AllowedClientSID string
 	// BlockCacheBytes caps the shared Tier 2 block cache; zero selects the
 	// 128 MB default.
 	BlockCacheBytes int64
@@ -49,7 +52,10 @@ func Run(ctx context.Context, cfg Config) error {
 
 	// Acquire the single-instance IPC endpoint first so a duplicate Daemon fails fast
 	// without opening the active Daemon's index directory.
-	ln, err := ipc.Listen(cfg.Endpoint)
+	ln, err := ipc.ListenWithOptions(ipc.ListenOptions{
+		Endpoint:         cfg.Endpoint,
+		AllowedClientSID: cfg.AllowedClientSID,
+	})
 	if err != nil {
 		return err
 	}
