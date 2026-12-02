@@ -15,7 +15,7 @@ import (
 
 // Version, Commit and BuildDate are overridden by the release pipeline.
 var (
-	Version   = "0.2.0-dev"
+	Version   = "0.2.1-dev"
 	Commit    = "none"
 	BuildDate = "unknown"
 )
