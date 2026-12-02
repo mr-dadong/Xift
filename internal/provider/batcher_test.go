@@ -380,14 +380,21 @@ func TestBatcherAsync150msWindowAndConcurrentRace(t *testing.T) {
 	wg.Wait()
 
 	// Wait for the 150ms window to fire naturally (must arrive well under 300ms SLA).
+	// The budget is the same 450ms everywhere, except under the race detector:
+	// instrumentation multiplies wall-clock latency and shared CI runners add
+	// scheduling noise, so the assertion scales there instead of failing on load.
+	budget := 450 * time.Millisecond
+	if raceEnabled {
+		budget = 1350 * time.Millisecond
+	}
 	select {
 	case <-notifyCh:
 		elapsed := time.Since(start)
-		if elapsed > 450*time.Millisecond {
-			t.Fatalf("async batch latency too slow: %v", elapsed)
+		if elapsed > budget {
+			t.Fatalf("async batch latency too slow: %v (budget %v, race=%t)", elapsed, budget, raceEnabled)
 		}
-	case <-time.After(1 * time.Second):
-		t.Fatal("timed out waiting for 150ms async batch flush")
+	case <-time.After(budget + time.Second):
+		t.Fatalf("timed out waiting for 150ms async batch flush (budget %v, race=%t)", budget, raceEnabled)
 	}
 
 	b.Close()
