@@ -250,8 +250,8 @@ flowchart LR
 查看当前构建版本（无需索引或运行中的 daemon）：
 
 ```bash
-xift --version          # xift version 0.2.0 (commit abc1234, built 2026-11-29T12:00:00Z)
-xift version --json     # {"name":"xift","version":"0.2.0","commit":"abc1234","build_date":"..."}
+xift --version          # xift version 0.2.1 (commit abc1234, built 2026-12-02T12:00:00Z)
+xift version --json     # {"name":"xift","version":"0.2.1","commit":"abc1234","build_date":"..."}
 ```
 
 ```bash
@@ -268,7 +268,7 @@ sudo rpm -i xift-*.x86_64.rpm
 go install github.com/mr-dadong/Xift/cmd/xift@latest
 ```
 
-源码构建未注入发布元数据，版本显示为 `0.2.0-dev`；只有预编译产物携带正式版本号。
+源码构建未注入发布元数据，版本显示为 `0.2.1-dev`；只有预编译产物携带正式版本号。
 
 完全不需要 C 工具链。
 
