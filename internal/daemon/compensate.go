@@ -5,15 +5,23 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/mr-dadong/Xift/internal/provider"
 	"github.com/mr-dadong/Xift/internal/storage"
 )
 
 // compensateBatch is how many scanned records are folded into the index per
-// engine write. Large enough to amortize the write lock, small enough that a
-// scan of a million nodes never holds a big mutation slice.
-const compensateBatch = 4096
+// engine write. A batch holds the engine's write lock, so it is sized by how long
+// a concurrent query may be made to wait rather than by throughput alone: 4096
+// records measured 200-400ms of query latency while a compensation ran.
+const compensateBatch = 1024
+
+// compensatePause is how long the scan yields after each batch. ApplyBatch takes
+// the write lock, so a step-shaped stream of batches starves readers; a short
+// pause between them hands the lock back often enough that queries stay in the
+// low hundreds of milliseconds instead of queueing behind the whole scan.
+const compensatePause = 500 * time.Microsecond
 
 // compensateVolume brings one volume's index back in line with the disk without
 // ever making the volume look empty.
@@ -45,6 +53,12 @@ func (w *liveWatch) compensateVolume(ctx context.Context, vol provider.VolumeInf
 			return err
 		}
 		batch = batch[:0]
+		if compensatePause > 0 {
+			// A plain sleep: the scan loop checks ctx on the next record, so a
+			// cancelled daemon waits at most one pause longer, and no timer churn
+			// accumulates over the thousands of batches a full volume produces.
+			time.Sleep(compensatePause)
+		}
 		return nil
 	}
 
