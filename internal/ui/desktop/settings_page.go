@@ -12,13 +12,13 @@ import (
 	"github.com/mr-dadong/Xift/internal/version"
 )
 
-// styledButton draws a settings button in the appearance's palette; the
-// toolkit theme carries those colors already, and the explicit background
-// keeps the button distinct from the panel face.
+// styledButton draws a modern secondary settings button matching the main
+// window's crisp hairline border and hover style.
 func styledButton(c *ui.Context, label string, pal palette) ui.Element {
 	return ui.Button(c, label).
 		Background(pal.button).
 		Border(1, pal.panelEdge).
+		Radius(7).
 		TextColor(pal.textStrong)
 }
 
@@ -41,7 +41,7 @@ func (a *App) renderSettingsModal(c *ui.Context, pal palette) {
 	}
 
 	ui.DialogBase(c, &a.settingsOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(pal.backdrop)
+		backdrop.Background(pal.backdrop).Transition(ui.ElementTransition{Colors: true})
 		panel.
 			Width(660).
 			MinHeight(420).
@@ -50,8 +50,9 @@ func (a *App) renderSettingsModal(c *ui.Context, pal palette) {
 			Padding(0).
 			Background(pal.panel).
 			Border(1, pal.panelEdge).
-			Radius(10).
-			Shadow(0, 18, 48, 0, pal.shadow)
+			Radius(12).
+			Shadow(0, 18, 48, 0, pal.shadow).
+			Transition(modalPanelMotion)
 
 		ui.Column(c).Fill().Children(func() {
 			renderSettingsHeader(c, pal)
@@ -68,7 +69,10 @@ func renderSettingsHeader(c *ui.Context, pal palette) {
 	ui.Row(c).FillWidth().Padding(16, 18).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "设置").FontSize(16).FontWeight(600).TextColor(pal.textStrong).SingleLine()
 		ui.Spacer(c)
-		ui.Text(c, "Esc 关闭").FontSize(11).TextColor(pal.textFaint).SingleLine()
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+			kbdCap(c, "Esc", pal)
+			ui.Text(c, "关闭").FontSize(11).TextColor(pal.textFaint).SingleLine()
+		})
 	})
 	ui.Divider(c)
 }

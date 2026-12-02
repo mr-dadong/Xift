@@ -71,10 +71,11 @@ type SearchSnapshot struct {
 	Disconnected bool
 	Error        string
 	// Indexing reports that the daemon is building its first index.
-	Indexing     bool
-	IndexedNodes uint64
-	IndexDone    bool
-	IndexError   string
+	Indexing       bool
+	IndexedNodes   uint64
+	CommittedNodes uint64
+	IndexDone      bool
+	IndexError     string
 	// CurrentVolume, Volumes, ElapsedMS and Workers mirror the optional
 	// index.status fields; older daemons leave them zero-valued.
 	CurrentVolume string
@@ -137,6 +138,7 @@ type SearchController struct {
 
 	indexing         bool
 	indexedNodes     uint64
+	committedNodes   uint64
 	indexDone        bool
 	indexErr         string
 	indexWasScanning bool
@@ -558,6 +560,7 @@ func (s *SearchController) Snapshot() SearchSnapshot {
 		Error:            s.errMsg,
 		Indexing:         s.indexing,
 		IndexedNodes:     s.indexedNodes,
+		CommittedNodes:   s.committedNodes,
 		IndexDone:        s.indexDone,
 		IndexError:       s.indexErr,
 		CurrentVolume:    s.indexVolume,
@@ -733,6 +736,7 @@ func (s *SearchController) applyIndexStatus(st ipc.IndexStatus, gen uint64) {
 	wasDisconnected := s.disconnected
 	s.indexing = st.Scanning
 	s.indexedNodes = st.IndexedNodes
+	s.committedNodes = st.CommittedNodes
 	s.indexDone = st.Done
 	s.indexErr = st.LastError
 	s.indexVolume = st.CurrentVolume

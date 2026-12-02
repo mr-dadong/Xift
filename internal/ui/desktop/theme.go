@@ -5,114 +5,199 @@ import (
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
 
-// palette holds every color the desktop UI draws with, so the main window,
-// preview pane and settings modal share one appearance instead of scattering
-// hex literals through the views. Two palettes exist: dark, which keeps the
-// colors the app has always used, and light.
+// palette holds every semantic color the desktop UI draws with so the main
+// window, Bento home cards, preview pane and settings modal share one warm
+// editorial paper-and-ink appearance across light and dark modes.
 type palette struct {
 	dark bool
 
-	window       ui.Color // main window background
-	rowAlt       ui.Color // alternating result row
+	window       ui.Color // main warm paper / obsidian canvas
+	chrome       ui.Color // subtle titlebar / header strip surface
+	rowAlt       ui.Color // secondary surface
+	rowHover     ui.Color // hovered result row or tile
 	rowSelected  ui.Color // selected result row
-	header       ui.Color // results header strip
-	panel        ui.Color // settings panel face
-	panelEdge    ui.Color // borders of the settings panel and its controls
+	header       ui.Color // table header surface
+	panel        ui.Color // raised Bento card / settings modal face
+	panelEdge    ui.Color // warm hairline borders and dividers
 	navHover     ui.Color // settings nav row under the pointer
 	preview      ui.Color // preview pane face
-	input        ui.Color // text input face
-	button       ui.Color // button face
-	buttonHover  ui.Color
+	input        ui.Color // search / text input face
+	button       ui.Color // subtle secondary button face
+	buttonHover  ui.Color // button hover face
+	chipBG       ui.Color // chip / pill background
+	chipHover    ui.Color // chip hover background
+	chipBorder   ui.Color // chip hairline border
 	banner       ui.Color // informational banner face
 	warnBG       ui.Color // warning banner face
 	errorBG      ui.Color // error banner face
-	text         ui.Color // primary text
-	textStrong   ui.Color // settings headings
+	text         ui.Color // primary ink
+	textStrong   ui.Color // editorial headings and big numbers
 	textBody     ui.Color // body text in lists and fields
-	textMuted    ui.Color // secondary text
+	textMuted    ui.Color // secondary ink (paths, dates, captions)
 	textFaint    ui.Color // hints and placeholders
 	selectedText ui.Color // text on a selected row or nav item
 	previewText  ui.Color // preview body text
-	accent       ui.Color // links, current value, loading text
+	accent       ui.Color // editorial cobalt-indigo primary accent
+	onAccent     ui.Color // foreground icon/text on accent fill
+	accentSoft   ui.Color // soft accent tint for active icon buttons
+	accentGlow   ui.Color // soft outer halo for focused search bar & live pulse
+	ambientTop   ui.Color // subtle warm luminous wash on home stage
+	kbdBG        ui.Color // keyboard shortcut keycap fill
+	kbdBorder    ui.Color // keyboard shortcut keycap hairline border
+	shimmerHi    ui.Color // luminous peak of sweeping scan progress bar
+	catDoc       ui.Color // Bento tile tint: documents
+	catDocBG     ui.Color
+	catTime      ui.Color // Bento tile tint: recent
+	catTimeBG    ui.Color
+	catSize      ui.Color // Bento tile tint: large files
+	catSizeBG    ui.Color
+	catImage     ui.Color // Bento tile tint: images
+	catImageBG   ui.Color
+	catCode      ui.Color // Bento tile tint: code
+	catCodeBG    ui.Color
+	catArchive   ui.Color // Bento tile tint: archives
+	catArchiveBG ui.Color
 	warnText     ui.Color
 	errorText    ui.Color
 	okText       ui.Color
+	dotReady     ui.Color // status dot: ready
+	dotBuilding  ui.Color // status dot: building
+	dotWarn      ui.Color // status dot: partial / warning
+	dotError     ui.Color // status dot: disconnected / error
 	hitText      ui.Color
 	hitBG        ui.Color
 	backdrop     ui.Color // settings modal backdrop
-	shadow       ui.Color // settings modal drop shadow
+	shadow       ui.Color // raised card and modal drop shadow
+	cardShadow   ui.Color // softer ambient shadow for Bento cards
 }
 
-// darkPalette keeps every color the desktop UI used before themes existed, so
-// forcing the dark appearance changes nothing visually.
+// darkPalette is the warm obsidian-and-ivory dark appearance.
 func darkPalette() palette {
 	return palette{
 		dark:         true,
-		window:       ui.Hex("#16181d"),
-		rowAlt:       ui.Hex("#1a1d24"),
-		rowSelected:  ui.Hex("#264f78"),
-		header:       ui.Hex("#1f232c"),
-		panel:        ui.Hex("#1b1e25"),
-		panelEdge:    ui.Hex("#2c313b"),
-		navHover:     ui.Hex("#21252d"),
-		preview:      ui.Hex("#11141b"),
-		input:        ui.Hex("#12151b"),
-		button:       ui.Hex("#262b34"),
-		buttonHover:  ui.Hex("#2f3542"),
-		banner:       ui.Hex("#1e293b"),
-		warnBG:       ui.Hex("#3b2a14"),
-		errorBG:      ui.Hex("#3a1c20"),
-		text:         ui.Hex("#f3f4f6"),
-		textStrong:   ui.Hex("#f3f4f6"),
-		textBody:     ui.Hex("#d1d5db"),
-		textMuted:    ui.Hex("#9ca3af"),
-		textFaint:    ui.Hex("#6b7280"),
-		selectedText: ui.Hex("#f3f4f6"),
-		previewText:  ui.Hex("#e5e7eb"),
-		accent:       ui.Hex("#93c5fd"),
+		window:       ui.Hex("#131312"),
+		chrome:       ui.Hex("#181816"),
+		rowAlt:       ui.Hex("#171615"),
+		rowHover:     ui.Hex("#22211e"),
+		rowSelected:  ui.Hex("#1f2b42"),
+		header:       ui.Hex("#181816"),
+		panel:        ui.Hex("#1c1b19"),
+		panelEdge:    ui.Hex("#2c2a27"),
+		navHover:     ui.Hex("#242320"),
+		preview:      ui.Hex("#181715"),
+		input:        ui.Hex("#1c1b19"),
+		button:       ui.Hex("#242320"),
+		buttonHover:  ui.Hex("#2e2c28"),
+		chipBG:       ui.Hex("#23221f"),
+		chipHover:    ui.Hex("#2c2a26"),
+		chipBorder:   ui.Hex("#34312d"),
+		banner:       ui.Hex("#18243a"),
+		warnBG:       ui.Hex("#362611"),
+		errorBG:      ui.Hex("#381a1f"),
+		text:         ui.Hex("#f2efe9"),
+		textStrong:   ui.Hex("#faf8f4"),
+		textBody:     ui.Hex("#d4cfc7"),
+		textMuted:    ui.Hex("#9c968d"),
+		textFaint:    ui.Hex("#857f76"),
+		selectedText: ui.Hex("#f2efe9"),
+		previewText:  ui.Hex("#e5e0d8"),
+		accent:       ui.Hex("#6e9bff"),
+		onAccent:     ui.Hex("#ffffff"),
+		accentSoft:   ui.Hex("#1c2740"),
+		accentGlow:   ui.RGBA(110, 155, 255, 0.24),
+		ambientTop:   ui.Hex("#1b1a17"),
+		kbdBG:        ui.Hex("#21201d"),
+		kbdBorder:    ui.Hex("#34312d"),
+		shimmerHi:    ui.Hex("#a5c0ff"),
+		catDoc:       ui.Hex("#fb923c"),
+		catDocBG:     ui.Hex("#2d1f15"),
+		catTime:      ui.Hex("#6e9bff"),
+		catTimeBG:    ui.Hex("#1a2438"),
+		catSize:      ui.Hex("#a78bfa"),
+		catSizeBG:    ui.Hex("#241d35"),
+		catImage:     ui.Hex("#2dd4bf"),
+		catImageBG:   ui.Hex("#142a28"),
+		catCode:      ui.Hex("#4ade80"),
+		catCodeBG:    ui.Hex("#16291e"),
+		catArchive:   ui.Hex("#fbbf24"),
+		catArchiveBG: ui.Hex("#2c2414"),
 		warnText:     ui.Hex("#fcd34d"),
 		errorText:    ui.Hex("#fca5a5"),
 		okText:       ui.Hex("#86efac"),
+		dotReady:     ui.Hex("#34d399"),
+		dotBuilding:  ui.Hex("#6e9bff"),
+		dotWarn:      ui.Hex("#fbbf24"),
+		dotError:     ui.Hex("#f87171"),
 		hitText:      ui.Hex("#fde047"),
 		hitBG:        ui.Hex("#422006"),
-		backdrop:     ui.RGBA(0, 0, 0, 0.55),
+		backdrop:     ui.RGBA(0, 0, 0, 0.58),
 		shadow:       ui.RGBA(0, 0, 0, 0.45),
+		cardShadow:   ui.RGBA(0, 0, 0, 0.28),
 	}
 }
 
-// lightPalette is the light appearance: the same semantic colors, chosen so
-// text stays readable on every face the app draws.
+// lightPalette is the warm alabaster paper-and-charcoal light appearance.
 func lightPalette() palette {
 	return palette{
-		window:       ui.Hex("#f6f7f9"),
-		rowAlt:       ui.Hex("#eef0f4"),
-		rowSelected:  ui.Hex("#cfe0fb"),
-		header:       ui.Hex("#e6e9ef"),
+		dark:         false,
+		window:       ui.Hex("#f4f2ee"),
+		chrome:       ui.Hex("#ece9e3"),
+		rowAlt:       ui.Hex("#f8f7f4"),
+		rowHover:     ui.Hex("#f5f3ee"),
+		rowSelected:  ui.Hex("#eaeff9"),
+		header:       ui.Hex("#f6f4f0"),
 		panel:        ui.Hex("#ffffff"),
-		panelEdge:    ui.Hex("#d4d8e0"),
-		navHover:     ui.Hex("#eef1f6"),
-		preview:      ui.Hex("#fbfbfd"),
+		panelEdge:    ui.Hex("#dfdcd5"),
+		navHover:     ui.Hex("#f0ede7"),
+		preview:      ui.Hex("#faf9f6"),
 		input:        ui.Hex("#ffffff"),
-		button:       ui.Hex("#e8ebf1"),
-		buttonHover:  ui.Hex("#dde2ea"),
-		banner:       ui.Hex("#e8f0fe"),
-		warnBG:       ui.Hex("#fdf3d7"),
-		errorBG:      ui.Hex("#fdeaea"),
-		text:         ui.Hex("#18181b"),
-		textStrong:   ui.Hex("#111114"),
-		textBody:     ui.Hex("#2b2f36"),
-		textMuted:    ui.Hex("#5b6270"),
-		textFaint:    ui.Hex("#646b78"),
-		selectedText: ui.Hex("#10233f"),
-		previewText:  ui.Hex("#24272d"),
-		accent:       ui.Hex("#1d4ed8"),
-		warnText:     ui.Hex("#7a4a03"),
-		errorText:    ui.Hex("#b42318"),
-		okText:       ui.Hex("#116634"),
-		hitText:      ui.Hex("#713f12"),
-		hitBG:        ui.Hex("#fde68a"),
-		backdrop:     ui.RGBA(0, 0, 0, 0.35),
-		shadow:       ui.RGBA(0, 0, 0, 0.30),
+		button:       ui.Hex("#f0ede7"),
+		buttonHover:  ui.Hex("#e6e2da"),
+		chipBG:       ui.Hex("#f2efe9"),
+		chipHover:    ui.Hex("#eaeff9"),
+		chipBorder:   ui.Hex("#ddd9d0"),
+		banner:       ui.Hex("#ebf0fc"),
+		warnBG:       ui.Hex("#fef7e0"),
+		errorBG:      ui.Hex("#fdecec"),
+		text:         ui.Hex("#1a1918"),
+		textStrong:   ui.Hex("#11100f"),
+		textBody:     ui.Hex("#3b3936"),
+		textMuted:    ui.Hex("#5c5852"),
+		textFaint:    ui.Hex("#64605a"),
+		selectedText: ui.Hex("#1a3566"),
+		previewText:  ui.Hex("#262422"),
+		accent:       ui.Hex("#2b5bd7"),
+		onAccent:     ui.Hex("#ffffff"),
+		accentSoft:   ui.Hex("#ebf0fc"),
+		accentGlow:   ui.RGBA(43, 91, 215, 0.16),
+		ambientTop:   ui.Hex("#ebe7df"),
+		kbdBG:        ui.Hex("#ffffff"),
+		kbdBorder:    ui.Hex("#d5d1c8"),
+		shimmerHi:    ui.Hex("#6b93f5"),
+		catDoc:       ui.Hex("#c2410c"),
+		catDocBG:     ui.Hex("#fff1ea"),
+		catTime:      ui.Hex("#2b5bd7"),
+		catTimeBG:    ui.Hex("#edf2fd"),
+		catSize:      ui.Hex("#7c3aed"),
+		catSizeBG:    ui.Hex("#f3eeff"),
+		catImage:     ui.Hex("#0f766e"),
+		catImageBG:   ui.Hex("#eaf8f6"),
+		catCode:      ui.Hex("#15803d"),
+		catCodeBG:    ui.Hex("#eaf7ef"),
+		catArchive:   ui.Hex("#b45309"),
+		catArchiveBG: ui.Hex("#fef4e4"),
+		warnText:     ui.Hex("#854d0e"),
+		errorText:    ui.Hex("#b91c1c"),
+		okText:       ui.Hex("#126e35"),
+		dotReady:     ui.Hex("#10b981"),
+		dotBuilding:  ui.Hex("#2b5bd7"),
+		dotWarn:      ui.Hex("#d97706"),
+		dotError:     ui.Hex("#dc2626"),
+		hitText:      ui.Hex("#78350f"),
+		hitBG:        ui.Hex("#fef3c7"),
+		backdrop:     ui.RGBA(26, 25, 24, 0.30),
+		shadow:       ui.RGBA(26, 25, 24, 0.14),
+		cardShadow:   ui.RGBA(26, 25, 24, 0.06),
 	}
 }
 
