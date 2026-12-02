@@ -425,12 +425,21 @@ func (w *Workspace) indexScanLocked(ctx context.Context, root string) error {
 			return err
 		}
 		w.mu.Lock()
+		var superseded []docRef
 		for i, key := range docKeys {
+			// Re-indexing a key must retire its previous document, or the store
+			// keeps both and a re-scan doubles the search hits for every file.
+			if prev, ok := w.refs[key]; ok {
+				superseded = append(superseded, prev)
+			}
 			w.refs[key] = docRef{segID: segID, local: uint32(i)}
 			w.paths[key] = docPaths[i]
 		}
 		w.stats.Batches++
 		w.mu.Unlock()
+		for _, prev := range superseded {
+			_ = w.store.MarkDead(prev.segID, []uint32{prev.local})
+		}
 		docs = docs[:0]
 		docKeys = docKeys[:0]
 		docPaths = docPaths[:0]
@@ -471,6 +480,10 @@ func (w *Workspace) indexScanLocked(ctx context.Context, root string) error {
 		if w.excluded(path, false) {
 			return nil
 		}
+		if w.unchangedDoc(key, path, rec.ModTime) {
+			skip(SkipUnchanged)
+			return nil
+		}
 		text, reason, rerr := ReadTextFile(path, w.opts.MaxFileBytes)
 		if rerr != nil || reason != SkipNone {
 			skip(reason)
@@ -492,6 +505,22 @@ func (w *Workspace) indexScanLocked(ctx context.Context, root string) error {
 		return scanErr
 	}
 	return flush()
+}
+
+// unchangedDoc reports whether key already holds the same path with the same
+// modification time. Such a file needs no read: its content cannot have changed,
+// and re-reading it on every start-up validation pass would turn an incremental
+// check back into a full reindex of the whitelist.
+func (w *Workspace) unchangedDoc(key DocKey, path string, modTime int64) bool {
+	w.mu.Lock()
+	ref, indexed := w.refs[key]
+	havePath := w.paths[key]
+	w.mu.Unlock()
+	if !indexed || havePath != path {
+		return false
+	}
+	doc, ok := w.store.DocBySegmentID(ref.segID, ref.local)
+	return ok && doc.MTime == modTime
 }
 
 // Stats returns a snapshot of the indexer counters and store limits.

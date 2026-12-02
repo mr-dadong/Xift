@@ -34,6 +34,9 @@ const (
 	SkipReadError
 	// SkipNoPath means an event could not be mapped to a whitelisted file path.
 	SkipNoPath
+	// SkipUnchanged means the document is already indexed at the same path with
+	// the same modification time, so its content was not read again.
+	SkipUnchanged
 )
 
 // String renders a stable label for status reporting.
@@ -51,6 +54,8 @@ func (r SkipReason) String() string {
 		return "read_error"
 	case SkipNoPath:
 		return "no_path"
+	case SkipUnchanged:
+		return "unchanged"
 	default:
 		return "unknown"
 	}
