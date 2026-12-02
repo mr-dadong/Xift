@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,11 +51,39 @@ func TestL2ResourceBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := 0; i < files; i++ {
-		p := filepath.Join(dirs[i%len(dirs)], fmt.Sprintf("f%05d.txt", i))
-		if err := os.WriteFile(p, []byte("budget needle sample"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	// Fixture creation only: the file set (count, layout, bytes) is identical
+	// to the sequential original; it is built in parallel purely to cut wall
+	// time. Everything this test measures happens after the barrier below, so
+	// the measured behavior is unchanged.
+	workers := runtime.GOMAXPROCS(0)
+	if workers > files {
+		workers = files
+	}
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		writeErr error
+	)
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func(w int) {
+			defer wg.Done()
+			for i := w; i < files; i += workers {
+				p := filepath.Join(dirs[i%len(dirs)], fmt.Sprintf("f%05d.txt", i))
+				if err := os.WriteFile(p, []byte("budget needle sample"), 0o644); err != nil {
+					errMu.Lock()
+					if writeErr == nil {
+						writeErr = err
+					}
+					errMu.Unlock()
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 
 	p, err := OpenL2Pipeline(ctx, dataDir, store, L2Config{
