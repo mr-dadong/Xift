@@ -415,3 +415,54 @@ func TestReadFileStableMissingWithoutTempIsImmediate(t *testing.T) {
 		t.Fatalf("read calls = %d, want 2 (initial read plus one final check)", calls)
 	}
 }
+
+// TestReadFileStableWaitsWhileTargetMovedAside pins the second shape of an
+// in-flight replacement: on hosts whose file-system filter rejects the
+// POSIX-semantics rename, plainReplace frees the target name by renaming it
+// aside, leaving no replacement temp behind. That window is as much a
+// mid-publish as a visible temp, so ReadFileStable must wait it out instead
+// of reporting the file absent after the bare-absence budget.
+func TestReadFileStableWaitsWhileTargetMovedAside(t *testing.T) {
+	overrideHooks(t)
+	sleepFn = time.Sleep
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aside := path + ".aside"
+	if err := os.Rename(path, aside); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		_ = os.Rename(aside, path)
+	}()
+
+	got, err := ReadFileStable(path)
+	if err != nil {
+		t.Fatalf("ReadFileStable: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+// TestReadFileStableGivesUpOnStaleAside pins the other side: a leftover
+// ".aside" from a crashed publish must not hang readers forever.
+func TestReadFileStableGivesUpOnStaleAside(t *testing.T) {
+	overrideHooks(t)
+	sleepFn = time.Sleep
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(path+".aside", []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameWindowBudget = 0
+	replacementWaitBudget = 20 * time.Millisecond
+
+	_, err := ReadFileStable(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want os.ErrNotExist after the in-flight budget", err)
+	}
+}
