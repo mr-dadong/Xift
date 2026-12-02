@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -91,4 +92,39 @@ func TestFrecencyConcurrentSaveLoad(t *testing.T) {
 		t.Fatalf("last saved entry %q missing from final store", got)
 	}
 	_ = final.Close()
+}
+
+// TestOpenFrecencyToleratesReplacementWindow pins the case the concurrent test
+// only hits under load: the file is missing for a moment while a replacement is
+// published by moving the old one aside first.
+func TestOpenFrecencyToleratesReplacementWindow(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "frecency.db")
+	seed, err := OpenFrecencyStore(path, FrecencyOptions{})
+	if err != nil {
+		t.Fatalf("seed open: %v", err)
+	}
+	seed.Record("/kept")
+	if err := seed.Save(); err != nil {
+		t.Fatalf("seed save: %v", err)
+	}
+	_ = seed.Close()
+
+	aside := path + ".aside"
+	if err := os.Rename(path, aside); err != nil {
+		t.Fatalf("move aside: %v", err)
+	}
+	go func() {
+		time.Sleep(3 * time.Millisecond)
+		_ = os.Rename(aside, path)
+	}()
+
+	store, err := OpenFrecencyStore(path, FrecencyOptions{})
+	if err != nil {
+		t.Fatalf("open during replacement: %v", err)
+	}
+	defer store.Close()
+	if !store.HasEntries() {
+		t.Fatal("opened an empty store while a replacement was mid-publish")
+	}
 }
