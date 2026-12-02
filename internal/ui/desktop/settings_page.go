@@ -78,7 +78,8 @@ func (a *App) renderSettingsHeader(c *ui.Context, pal palette) {
 		// assistive technology.
 		if iconButton(c, svgClose, "关闭设置", false, pal).Clicked() {
 			a.ToggleSettings()
-		}	})
+		}
+	})
 	ui.Divider(c)
 }
 
