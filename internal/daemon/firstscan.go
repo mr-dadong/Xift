@@ -16,6 +16,17 @@ import (
 // firstScanMarkerName marks a completed first scan inside the data directory.
 const firstScanMarkerName = "first-scan.done"
 
+// defaultFirstScanSegmentNodes caps one first-scan dense segment. It is
+// deliberately far below storage.DefaultDenseSegmentNodes (10M): rolling
+// commits make indexed nodes queryable during the scan, trading a few extra
+// MANIFEST rewrites for progressive visibility.
+const defaultFirstScanSegmentNodes = 200_000
+
+// defaultFirstScanQueueCapacity bounds the records buffered per volume between
+// the parallel enumerators and the single segment writer. A full queue blocks
+// enumeration, degrading naturally to serial instead of growing memory.
+const defaultFirstScanQueueCapacity = 200_000
+
 // FirstScanConfig configures the daemon's one-time background first scan.
 type FirstScanConfig struct {
 	// Enabled toggles the automatic first scan (--first-scan).
@@ -27,14 +38,23 @@ type FirstScanConfig struct {
 	// ScanWorkers is the scan concurrency reported in status. Zero keeps the
 	// provider's own default; this records it for observability only.
 	ScanWorkers int
+	// SegmentNodes caps one dense segment during the first scan so committed
+	// chunks become queryable before the scan finishes. Zero uses
+	// defaultFirstScanSegmentNodes.
+	SegmentNodes int
+	// GroupVolumes decides which volumes may be enumerated in parallel;
+	// indexes in one group run serially. Nil uses provider.GroupVolumesByDevice.
+	GroupVolumes func([]provider.VolumeInfo) [][]int
 }
 
 // firstScan builds the initial Tier 1 index in the background when the data
 // directory has neither an index nor a completion marker.
 type firstScan struct {
-	cfg        FirstScanConfig
-	store      *storage.Engine
-	markerPath string
+	cfg           FirstScanConfig
+	store         *storage.Engine
+	markerPath    string
+	segmentNodes  int
+	queueCapacity int
 
 	scanning     atomic.Bool
 	done         atomic.Bool
@@ -52,10 +72,15 @@ type firstScan struct {
 }
 
 func newFirstScan(cfg FirstScanConfig, store *storage.Engine, dataDir string) *firstScan {
+	segmentNodes := cfg.SegmentNodes
+	if segmentNodes <= 0 {
+		segmentNodes = defaultFirstScanSegmentNodes
+	}
 	f := &firstScan{
-		cfg:        cfg,
-		store:      store,
-		markerPath: filepath.Join(dataDir, firstScanMarkerName),
+		cfg:          cfg,
+		store:        store,
+		markerPath:   filepath.Join(dataDir, firstScanMarkerName),
+		segmentNodes: segmentNodes,
 	}
 	if store != nil {
 		// A non-empty index is complete whether it came from a first scan or an
@@ -115,26 +140,104 @@ func (f *firstScan) start(parent context.Context) bool {
 	return true
 }
 
+// scanVolumeResult carries one volume's enumeration outcome to the writer.
+type scanVolumeResult struct {
+	cursor uint64
+	err    error
+}
+
+// scanQueueSink forwards enumeration records into a bounded per-volume queue.
+// A full queue blocks the enumerator (backpressure instead of unbounded
+// memory), and cancellation unblocks it so a stopped scan never deadlocks.
+type scanQueueSink struct {
+	ctx context.Context
+	ch  chan<- provider.ScanRecord
+}
+
+func (s scanQueueSink) WriteRecord(rec provider.ScanRecord) error {
+	select {
+	case s.ch <- rec:
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
+}
+
 func (f *firstScan) run(ctx context.Context) {
 	defer f.wg.Done()
 	start := time.Now()
 	defer func() { f.elapsedMS.Store(time.Since(start).Milliseconds()) }()
+
+	vols := f.cfg.Volumes
+	queueCap := f.queueCapacity
+	if queueCap <= 0 {
+		queueCap = defaultFirstScanQueueCapacity
+	}
+	queues := make([]chan provider.ScanRecord, len(vols))
+	results := make([]chan scanVolumeResult, len(vols))
+	for i := range vols {
+		queues[i] = make(chan provider.ScanRecord, queueCap)
+		results[i] = make(chan scanVolumeResult, 1)
+	}
+
+	// Enumerate volumes per device group: groups run in parallel, volumes
+	// inside one group strictly serially. Every enumerator only feeds its
+	// bounded queue; the single writer below owns the dense build.
+	groupVolumes := f.cfg.GroupVolumes
+	if groupVolumes == nil {
+		groupVolumes = provider.GroupVolumesByDevice
+	}
+	var enumWG sync.WaitGroup
+	for _, group := range groupVolumes(vols) {
+		enumWG.Add(1)
+		go func(indexes []int) {
+			defer enumWG.Done()
+			for _, i := range indexes {
+				vol := vols[i]
+				cursor, err := f.cfg.Provider.FullScan(ctx, vol, scanQueueSink{ctx: ctx, ch: queues[i]})
+				results[i] <- scanVolumeResult{cursor: cursor, err: err}
+			}
+		}(group)
+	}
+
 	successes := 0
-	for _, vol := range f.cfg.Volumes {
+	for i, vol := range vols {
 		if ctx.Err() != nil {
-			f.scanning.Store(false)
-			return
+			f.drainVolume(queues[i], results[i])
+			continue
 		}
+		// current_volume names the volume the writer is indexing; it advances
+		// only after the previous volume is committed, so status observers
+		// never read "moved on" before the committed data is queryable.
 		f.setCurrentVolume(vol.RootPath)
-		if err := f.scanVolume(ctx, vol); err != nil {
+		sw, err := provider.NewStorageSegmentWriterWithLimit(f.store, vol, f.segmentNodes)
+		if err != nil {
+			f.setLastError(err)
+			f.drainVolume(queues[i], results[i])
+			continue
+		}
+		res, wrote := f.writeVolume(ctx, queues[i], results[i], sw)
+		if !wrote {
+			sw.Abort()
+			f.drainVolume(queues[i], results[i])
+			continue
+		}
+		if res.err != nil {
+			sw.Abort()
+			f.setLastError(res.err)
+			continue
+		}
+		if _, err := sw.Commit(res.cursor); err != nil {
 			f.setLastError(err)
 			continue
 		}
 		successes++
 	}
+	enumWG.Wait()
+
 	// The marker means "every fixed volume was scanned"; a partial scan keeps
 	// done=false and last_error so status can report the incomplete index.
-	if ctx.Err() != nil || len(f.cfg.Volumes) == 0 || successes != len(f.cfg.Volumes) {
+	if ctx.Err() != nil || len(vols) == 0 || successes != len(vols) {
 		f.scanning.Store(false)
 		return
 	}
@@ -147,32 +250,56 @@ func (f *firstScan) run(ctx context.Context) {
 	f.scanning.Store(false)
 }
 
-func (f *firstScan) scanVolume(ctx context.Context, vol provider.VolumeInfo) error {
-	sw, err := provider.NewStorageSegmentWriter(f.store, vol)
-	if err != nil {
-		return err
-	}
-	start := f.indexedNodes.Load()
-	counter := &countingSegmentWriter{
-		inner: sw,
-		onRecord: func() {
+// writeVolume drains one volume's queue into its dense writer until the
+// enumerator reports its result. It returns wrote=false when the scan was
+// cancelled; the caller then aborts and drains the queue.
+func (f *firstScan) writeVolume(ctx context.Context, queue <-chan provider.ScanRecord, result <-chan scanVolumeResult, sw *provider.StorageSegmentWriter) (scanVolumeResult, bool) {
+	for {
+		select {
+		case rec := <-queue:
+			if err := sw.WriteRecord(rec); err != nil {
+				f.setLastError(err)
+				f.drainVolume(queue, result)
+				return scanVolumeResult{err: err}, true
+			}
 			f.indexedNodes.Add(1)
-		},
+		case res := <-result:
+			// The enumerator finished: every remaining record is already
+			// queued, so the final stragglers can never block.
+			for {
+				select {
+				case rec := <-queue:
+					if err := sw.WriteRecord(rec); err != nil {
+						f.setLastError(err)
+						return scanVolumeResult{err: err}, true
+					}
+					f.indexedNodes.Add(1)
+				default:
+					return res, true
+				}
+			}
+		case <-ctx.Done():
+			return scanVolumeResult{err: ctx.Err()}, false
+		}
 	}
-	cursor, err := f.cfg.Provider.FullScan(ctx, vol, counter)
-	if err != nil {
-		sw.Abort()
-		f.indexedNodes.Store(start)
-		return err
+}
+
+// drainVolume discards queued records until the enumerator reports its result,
+// keeping a failed or cancelled volume from blocking its enumerator forever.
+func (f *firstScan) drainVolume(queue <-chan provider.ScanRecord, result <-chan scanVolumeResult) {
+	for {
+		select {
+		case <-queue:
+		case <-result:
+			for {
+				select {
+				case <-queue:
+				default:
+					return
+				}
+			}
+		}
 	}
-	if _, err := sw.Commit(cursor); err != nil {
-		f.indexedNodes.Store(start)
-		return err
-	}
-	// Keep the running count: a volume larger than one dense chunk commits many
-	// segments, and the last segment's NodeCount alone would move the UI
-	// backwards.
-	return nil
 }
 
 func (f *firstScan) setCurrentVolume(root string) {
@@ -197,15 +324,20 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 	f.mu.Lock()
 	current, lastErr := f.currentVolume, f.lastErr
 	f.mu.Unlock()
+	var committed uint64
+	if f.store != nil {
+		committed = f.store.LiveCount()
+	}
 	return ipc.IndexStatus{
-		Scanning:      f.scanning.Load(),
-		Done:          f.done.Load(),
-		IndexedNodes:  f.indexedNodes.Load(),
-		CurrentVolume: current,
-		LastError:     lastErr,
-		Volumes:       f.volumes,
-		Workers:       f.cfg.ScanWorkers,
-		ElapsedMS:     f.elapsedMS.Load(),
+		Scanning:       f.scanning.Load(),
+		Done:           f.done.Load(),
+		IndexedNodes:   f.indexedNodes.Load(),
+		CommittedNodes: committed,
+		CurrentVolume:  current,
+		LastError:      lastErr,
+		Volumes:        f.volumes,
+		Workers:        f.cfg.ScanWorkers,
+		ElapsedMS:      f.elapsedMS.Load(),
 	}
 }
 
@@ -222,22 +354,4 @@ func (f *firstScan) Close() {
 		cancel()
 	}
 	f.wg.Wait()
-}
-
-// countingSegmentWriter counts records accepted for the current volume so
-// indexed_nodes advances while a volume is still being scanned. A failed
-// volume rolls the counter back to the value captured before it started.
-type countingSegmentWriter struct {
-	inner    provider.SegmentWriter
-	onRecord func()
-}
-
-func (w *countingSegmentWriter) WriteRecord(rec provider.ScanRecord) error {
-	if err := w.inner.WriteRecord(rec); err != nil {
-		return err
-	}
-	if w.onRecord != nil {
-		w.onRecord()
-	}
-	return nil
 }

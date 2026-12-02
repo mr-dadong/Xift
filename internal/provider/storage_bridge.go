@@ -26,10 +26,18 @@ type StorageSegmentWriter struct {
 // NewStorageSegmentWriter begins a new Dense Segment build for vol on engine.
 // Callers MUST call either Commit or Abort when scanning completes.
 func NewStorageSegmentWriter(engine *storage.Engine, vol VolumeInfo) (*StorageSegmentWriter, error) {
+	return NewStorageSegmentWriterWithLimit(engine, vol, storage.DefaultDenseSegmentNodes)
+}
+
+// NewStorageSegmentWriterWithLimit is NewStorageSegmentWriter with an explicit
+// per-segment node cap: the writer rolls to a fresh segment once a chunk fills,
+// committing it so its nodes become queryable before the scan finishes. A
+// non-positive maxNodes keeps the storage default.
+func NewStorageSegmentWriterWithLimit(engine *storage.Engine, vol VolumeInfo, maxNodes int) (*StorageSegmentWriter, error) {
 	if engine == nil {
 		return nil, fmt.Errorf("provider: nil storage engine")
 	}
-	dw, err := engine.NewDenseWriter(storage.DefaultDenseSegmentNodes)
+	dw, err := engine.NewDenseWriter(maxNodes)
 	if err != nil {
 		return nil, err
 	}
