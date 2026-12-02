@@ -78,3 +78,38 @@ func TestIndexStatusReportsWorkersAndElapsed(t *testing.T) {
 		t.Fatalf("elapsed_ms = %d, want > 0 after a completed scan", final.ElapsedMS)
 	}
 }
+
+// TestIndexStatusReportsLiveElapsedWhileScanning verifies ElapsedMS grows
+// while the scan is still running rather than staying 0 until completion.
+func TestIndexStatusReportsLiveElapsedWhileScanning(t *testing.T) {
+	scan, _, gate := startFirstScanForStatus(t, 4, 50)
+	defer func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+		waitFirstScan(t, scan)
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	first := scan.IndexStatus()
+	if !first.Scanning {
+		t.Fatalf("first status Scanning = false, want true")
+	}
+	if first.ElapsedMS <= 0 {
+		t.Fatalf("in-flight elapsed_ms = %d, want > 0 while scanning", first.ElapsedMS)
+	}
+
+	time.Sleep(15 * time.Millisecond)
+	second := scan.IndexStatus()
+	if second.ElapsedMS < first.ElapsedMS {
+		t.Fatalf("in-flight elapsed_ms moved backwards: %d -> %d", first.ElapsedMS, second.ElapsedMS)
+	}
+
+	close(gate)
+	final := waitFirstScan(t, scan)
+	if final.ElapsedMS < second.ElapsedMS {
+		t.Fatalf("final elapsed_ms = %d < last in-flight %d", final.ElapsedMS, second.ElapsedMS)
+	}
+}

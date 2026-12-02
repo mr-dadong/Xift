@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,18 @@ import (
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
 )
+
+type syntaxHint struct {
+	token string
+	desc  string
+}
+
+var homeSyntaxHints = []syntaxHint{
+	{token: "!temp", desc: "排除词"},
+	{token: "path:work", desc: "限定目录"},
+	{token: "a | b", desc: "多词或"},
+	{token: `content:""`, desc: "正文检索"},
+}
 
 func (a *App) renderMainWindow(c *ui.Context) {
 	pal := applyTheme(c, a.ThemeModeForRender())
@@ -48,42 +61,121 @@ func (a *App) renderMainWindow(c *ui.Context) {
 	a.EnsureViewportLoaded(snap, firstVis, lastVis)
 	a.notifyVisibleIcons(snap, firstVis, lastVis)
 
-	ui.Column(c).Fill().Padding(12).Gap(8).Background(pal.window).Children(func() {
-		// Top search & DSL bar
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			input := ui.TextInput(c, &a.uiQueryBuf).
-				Placeholder("搜索或 DSL 筛选（例：wdjg ext:pdf size:>1mb dm:7d !temp）").
-				Grow(1)
-			if wantFocus {
-				input.Focus()
-			}
-			if ui.Button(c, "打开").Clicked() {
-				_ = a.OpenSelected()
-			}
-			if ui.Button(c, "定位目录").Clicked() {
-				_ = a.RevealSelected()
-			}
-			previewBtn := "预览"
-			if previewOpen {
-				previewBtn = "收起预览"
-			}
-			if ui.Button(c, previewBtn).Clicked() {
-				a.TogglePreview()
-			}
-			settingsLabel := "设置"
-			if ui.Button(c, settingsLabel).Clicked() {
-				a.syncUIQueryAfterRender()
-				a.ToggleSettings()
-			}
-		})
+	// Dual-mode workspace: Home Bento Launchpad when idle vs Search Results table.
+	searchMode := snap.QueryText != "" || a.uiQueryBuf != "" || count > 0 || snap.Loading
 
-		a.syncUIQueryAfterRender()
+	bar := c.TitleBar()
+	titleH := bar.Height
+	if titleH < 40 {
+		titleH = 40
+	}
 
-		// Persistent index-state anchor: always visible, click opens the
-		// settings index section.
-		anchorLabel, anchorBG, anchorFG := indexAnchorLabel(snap, pal)
-		ui.Row(c).FillWidth().Padding(2, 6).Radius(6).Background(anchorBG).Children(func() {
-			if ui.Button(c, anchorLabel).TextColor(anchorFG).Grow(1).Clicked() {
+	ui.Column(c).Fill().Background(pal.window).Children(func() {
+		// Slim, cleanly aligned 40px integrated titlebar matching native OS controls.
+		ui.Row(c).
+			FillWidth().
+			Height(titleH).
+			Padding(0, bar.Right+12, 0, bar.Left+14).
+			Gap(10).
+			AlignItems(ui.Center).
+			Background(pal.chrome).
+			DragWindow().
+			Children(func() {
+				// Compact brand emblem.
+				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).
+						Size(22, 22).
+						Radius(6).
+						Center().
+						LinearGradient(ui.LinearGradient{
+							Angle: 135,
+							Stops: []ui.GradientStop{
+								{At: 0, Color: pal.accent},
+								{At: 1, Color: pal.shimmerHi},
+							},
+						}).
+						Children(func() {
+							ui.Icon(c, svgBrand).Size(11, 11).TextColor(pal.onAccent)
+						})
+					ui.Text(c, "Xift").FontSize(13).FontWeight(700).TextColor(pal.textStrong).SingleLine()
+				})
+
+				ui.Spacer(c)
+
+				if searchMode {
+					previewLabel := "预览"
+					if previewOpen {
+						previewLabel = "收起预览"
+					}
+					if iconButton(c, svgPreview, previewLabel, previewOpen, pal).Clicked() {
+						a.TogglePreview()
+					}
+				}
+				if iconButton(c, svgSettings, "设置", a.SettingsOpen(), pal).Clicked() {
+					a.syncUIQueryAfterRender()
+					a.ToggleSettings()
+				}
+			})
+		ui.Box(c).FillWidth().Height(1).Background(pal.panelEdge)
+
+		if len(warnings) > 0 {
+			ui.Row(c.Key("warn-banner")).FillWidth().Padding(6, 16).Background(pal.warnBG).Transition(bannerAnim).Children(func() {
+				ui.Text(c, strings.Join(warnings, " | ")).FontSize(12).TextColor(pal.warnText).SingleLine()
+			})
+		}
+
+		if announcementVisible {
+			ui.Row(c.Key("announce-banner")).FillWidth().Padding(6, 16).Background(pal.banner).Transition(bannerAnim).Children(func() {
+				ui.Text(c, "索引已就绪，已为你刷新结果").FontSize(12).FontWeight(500).TextColor(pal.accent).SingleLine()
+			})
+		}
+
+		if snap.Disconnected || snap.Error != "" {
+			ui.Row(c.Key("err-banner")).FillWidth().Padding(7, 16).Gap(10).AlignItems(ui.Center).Background(pal.errorBG).Transition(bannerAnim).Children(func() {
+				msg := snap.Error
+				if msg == "" {
+					msg = "未连接到本地 Xift Daemon"
+				}
+				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(pal.errorText).SingleLine()
+				if ghostActionButton(c, svgReset, "重试连接", pal).Clicked() {
+					a.RetrySearch()
+				}
+			})
+		}
+
+		if !searchMode {
+			// Home Mode: Hero Search + Bento Workspace Launchpad (no empty table header!).
+			a.renderBentoHome(c, snap, wantFocus, pal)
+		} else {
+			// Search Mode: Compact search bar + 4-column clickable header + results + preview.
+			a.renderSearchWorkspace(c, snap, count, selIdx, curSort, curDesc, previewOpen, wantFocus, pal)
+		}
+
+		// Integrated Footer Bar: contextual row actions / tactile keycaps + rolling summary + 4-state status pill.
+		ui.Box(c).FillWidth().Height(1).Background(pal.panelEdge)
+		ui.Row(c).FillWidth().Height(36).Padding(0, 14).Gap(8).AlignItems(ui.Center).Background(pal.window).Children(func() {
+			if selIdx >= 0 && selIdx < count {
+				if ghostActionButton(c, svgOpen, "打开", pal).Clicked() {
+					_ = a.OpenSelected()
+				}
+				if ghostActionButton(c, svgFolder, "定位目录", pal).Clicked() {
+					_ = a.RevealSelected()
+				}
+				ui.Box(c).Width(1).Height(14).Background(pal.panelEdge)
+			}
+
+			if summary := footerSummary(snap, statusMsg); summary != "" {
+				ui.Text(c, summary).FontSize(12).TextColor(pal.textMuted).ContentTransition(numericRoll).SingleLine()
+			} else if searchMode {
+				renderShortcutHints(c, pal)
+			} else {
+				ui.Text(c, "直接输入关键词开始检索，支持中文与拼音首字母").FontSize(11.5).TextColor(pal.textFaint).SingleLine()
+			}
+
+			ui.Spacer(c)
+
+			anchorDot, anchorLabel, anchorBG, anchorFG := indexAnchorState(snap, pal)
+			if statusPill(c, anchorDot, snap.Indexing, anchorLabel, anchorBG, anchorFG, pal).Clicked() {
 				a.syncUIQueryAfterRender()
 				if !a.SettingsOpen() {
 					a.ToggleSettings()
@@ -91,193 +183,502 @@ func (a *App) renderMainWindow(c *ui.Context) {
 				a.SetSettingsSection(SettingsSectionIndex)
 			}
 		})
-
-		// Sort controls
-		ui.Row(c).FillWidth().Gap(6).Children(func() {
-			ui.Text(c, "排序:").FontSize(12).TextColor(pal.textMuted).SingleLine()
-			sortButtons := []struct {
-				label string
-				order uint8
-			}{
-				{"相关度", uint8(query.SortByRelevance)},
-				{"名称", uint8(query.SortByName)},
-				{"大小", uint8(query.SortBySize)},
-				{"修改时间", uint8(query.SortByModTime)},
-			}
-			for _, sb := range sortButtons {
-				lbl := sb.label
-				if curSort == sb.order {
-					if curDesc {
-						lbl += " ↓"
-					} else {
-						lbl += " ↑"
-					}
-				}
-				if ui.Button(c, lbl).Clicked() {
-					if curSort == sb.order {
-						a.SetSort(sb.order, !curDesc)
-					} else {
-						a.SetSort(sb.order, false)
-					}
-				}
-			}
-		})
-
-		if len(warnings) > 0 {
-			ui.Row(c).FillWidth().Padding(6, 10).Radius(6).Background(pal.warnBG).Children(func() {
-				ui.Text(c, strings.Join(warnings, " | ")).FontSize(12).TextColor(pal.warnText).SingleLine()
-			})
-		}
-
-		if announcementVisible {
-			ui.Row(c).FillWidth().Padding(6, 10).Radius(6).Background(pal.banner).Children(func() {
-				ui.Text(c, "索引已就绪，已为你刷新结果").FontSize(12).TextColor(pal.accent).SingleLine()
-			})
-		}
-
-		if snap.Disconnected || snap.Error != "" {
-			ui.Row(c).FillWidth().Padding(8, 10).Gap(10).Radius(6).Background(pal.errorBG).Children(func() {
-				msg := snap.Error
-				if msg == "" {
-					msg = "未连接到本地 Xift Daemon"
-				}
-				ui.Text(c, msg).Grow(1).FontSize(12).TextColor(pal.errorText).SingleLine()
-				if ui.Button(c, "重试连接").Clicked() {
-					a.RetrySearch()
-				}
-			})
-		}
-
-		// Main split body: 4-column table + optional non-blocking preview pane
-		ui.Row(c).Fill().Grow(1).Gap(10).Children(func() {
-			ui.Column(c).Fill().Grow(1).Gap(4).Children(func() {
-				if snap.Indexing && snap.QueryText != "" {
-					ui.Row(c).FillWidth().Padding(4, 10).Radius(6).Background(pal.banner).Children(func() {
-						ui.Text(c, "索引仍在建立，结果可能不完整，完成后会自动刷新。").
-							FontSize(12).TextColor(pal.accent).SingleLine()
-					})
-				}
-				// Four-column header: Name, Path, Size, ModTime
-				ui.Row(c).FillWidth().Padding(5, 10).Gap(12).Background(pal.header).Children(func() {
-					ui.Text(c, "名称").Width(240).FontSize(12).TextColor(pal.textMuted).SingleLine()
-					ui.Text(c, "路径").Grow(1).FontSize(12).TextColor(pal.textMuted).SingleLine()
-					ui.Text(c, "大小").Width(92).FontSize(12).TextColor(pal.textMuted).SingleLine()
-					ui.Text(c, "修改时间").Width(136).FontSize(12).TextColor(pal.textMuted).SingleLine()
-				})
-
-				// Virtualized 4-column list bounded strictly by snap.Retained
-				if count == 0 {
-					switch {
-					case snap.Indexing && snap.QueryText == "" && snap.Error == "" && !snap.Disconnected:
-						renderColdStartPanel(c, snap, pal)
-					case snap.Loading:
-						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
-							ui.Text(c, "正在查询...").FontSize(13).TextColor(pal.textMuted)
-						})
-					case snap.Indexing && snap.QueryText != "" && snap.Error == "" && !snap.Disconnected:
-						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
-							ui.Text(c, "索引仍在建立，结果可能不完整，完成后会自动刷新。").FontSize(13).TextColor(pal.textMuted)
-						})
-					case snap.QueryText != "" && snap.Error == "" && !snap.Disconnected:
-						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
-							ui.Text(c, "未找到匹配文件").FontSize(13).TextColor(pal.textMuted)
-						})
-					case snap.IndexDone && snap.Error == "" && !snap.Disconnected:
-						ui.Column(c).Fill().Grow(1).Padding(24).Gap(6).Children(func() {
-							ui.Text(c, "搜索你的电脑 · 已索引 "+formatCount(snap.IndexedNodes)+" 项").
-								FontSize(15).TextColor(pal.textBody).SingleLine()
-							ui.Text(c, "试试：报告 ext:pdf dm:7d，或输入中文/拼音首字母").
-								FontSize(12).TextColor(pal.textMuted).SingleLine()
-						})
-					default:
-						ui.Column(c).Fill().Grow(1).Padding(24).Children(func() {
-							ui.Text(c, "输入关键词或 DSL 条件以检索文件").FontSize(13).TextColor(pal.textMuted)
-						})
-					}
-				} else {
-					ui.List(c, &a.listState, count, func(i int) {
-						row, ok := snap.RowAt(i)
-						bg := pal.window
-						if i == selIdx {
-							bg = pal.rowSelected
-						} else if i%2 == 1 {
-							bg = pal.rowAlt
-						}
-
-						r := ui.Row(c).FillWidth().Height(30).Padding(0, 10).Gap(10).Background(bg).Children(func() {
-							if !ok {
-								ui.Text(c, "加载视口中...").FontSize(12).TextColor(pal.textFaint).SingleLine()
-								return
-							}
-							isDir := (row.Flags & storage.FlagDir) != 0
-							if bmp := a.icons.IconFor(row.Name, row.Path, isDir); bmp != nil {
-								ui.Image(c, bmp).Size(18, 18)
-							}
-							spans := BuildHighlightSpans(row.Name, row.Highlights, pal.text, pal.hitText, pal.hitBG)
-							ui.RichText(c, spans...).Width(220).FontSize(13).SingleLine()
-							ui.Text(c, filepath.Dir(row.Path)).Grow(1).FontSize(12).TextColor(pal.textMuted).SingleLine()
-							ui.Text(c, formatSize(row.Size, isDir)).Width(92).FontSize(12).TextColor(pal.textBody).SingleLine()
-							ui.Text(c, formatModTime(row.ModTime)).Width(136).FontSize(12).TextColor(pal.textMuted).SingleLine()
-						})
-						if ok {
-							if cleanPath, err := platform.ValidateAbsolutePath(row.Path); err == nil {
-								dragPath := cleanPath
-								r.DragDataFrom(func() transfer.Data {
-									d, err := transfer.FileData(dragPath)
-									if err != nil {
-										return transfer.Data{}
-									}
-									return d
-								})
-							}
-						}
-						if r.RowClicked() {
-							a.SelectRow(i)
-						}
-						if r.RowDoubleClicked() {
-							a.SelectRow(i)
-							_ = a.OpenSelected()
-						}
-						if r.RightClicked() {
-							a.ShowContextMenuForRow(i)
-						}
-					}).Fill().Grow(1)
-				}
-			})
-
-			if previewOpen {
-				renderPreviewPane(c, a.previewMgr.Snapshot(), pal)
-			}
-		})
-
-		// Footer status bar
-		summary := fmt.Sprintf("可浏览: %d 条", snap.Retained)
-		if snap.Truncated {
-			summary = fmt.Sprintf("可浏览: %d / 总命中: %d 条（仅保留前 %d 条）", snap.Retained, snap.Total, snap.Retained)
-		} else if snap.Total > 0 {
-			summary = fmt.Sprintf("共 %d 条 | 耗时 %.2f ms | 当前页 [%d..%d] | Tab 预览 · 右键菜单",
-				snap.Retained,
-				float64(snap.CostMicros)/1000.0,
-				snap.PageOffset,
-				snap.PageOffset+uint32(len(snap.Rows)),
-			)
-		}
-		if statusMsg != "" {
-			summary = statusMsg + "  |  " + summary
-		}
-		ui.Text(c, summary).FontSize(12).TextColor(pal.textMuted).SingleLine()
 	})
 
 	a.renderSettingsModal(c, pal)
 }
 
-// indexAnchorLabel derives the persistent index-state anchor text and colors.
-// Exactly one of the four states is rendered: building, ready, partial or
-// unreachable.
-func indexAnchorLabel(snap SearchSnapshot, pal palette) (string, ui.Color, ui.Color) {
+// renderBentoHome draws the warm editorial Bento launchpad when no query is active.
+func (a *App) renderBentoHome(c *ui.Context, snap SearchSnapshot, wantFocus bool, pal palette) {
+	ui.Column(c).
+		Fill().
+		Grow(1).
+		Center().
+		Padding(20, 28).
+		LinearGradient(ui.LinearGradient{
+			Angle: 180,
+			Stops: []ui.GradientStop{
+				{At: 0, Color: pal.ambientTop},
+				{At: 0.45, Color: pal.window},
+				{At: 1, Color: pal.window},
+			},
+		}).
+		Children(func() {
+			ui.Column(c).Width(780).MaxWidthPercent(94).Gap(16).Children(func() {
+				// Editorial Hero Heading + Elevated 52px Command Search Card.
+				ui.Column(c.Key("home-hero")).FillWidth().Gap(10).Transition(staggeredCardMotion(0)).Children(func() {
+					heading := "搜索你的电脑"
+					if snap.Indexing {
+						heading = "正在为你的电脑建立搜索索引"
+					}
+					ui.Text(c, heading).FontSize(20).FontWeight(700).TextColor(pal.textStrong).SingleLine()
+
+					heroBox := ui.Row(c).
+						FillWidth().
+						Height(52).
+						Padding(0, 16).
+						Gap(10).
+						AlignItems(ui.Center).
+						Radius(13).
+						Background(pal.panel).
+						Border(1, pal.panelEdge).
+						Shadow(0, 8, 24, 0, pal.cardShadow).
+						Transition(colorEase)
+					heroBox.Children(func() {
+						ui.Icon(c, svgSearch).Size(18, 18).TextColor(pal.accent)
+						input := ui.TextInput(c, &a.uiQueryBuf).
+							Placeholder("搜索文件名、拼音首字母，或输入过滤条件...").
+							FontSize(14.5).
+							Background(ui.Transparent).
+							Border(0, ui.Transparent).
+							Padding(0, 2).
+							Grow(1)
+						if wantFocus {
+							input.Focus()
+						}
+						if input.Focused() {
+							heroBox.Border(1.5, pal.accent).Shadow(0, 8, 26, 0, pal.accentGlow)
+						}
+					})
+					a.syncUIQueryAfterRender()
+				})
+
+				// Bento Row 1: Quick Filter Tiles (left) + Index Vitality / First-Scan Card (right).
+				ui.Row(c.Key("home-bento-row1")).FillWidth().Gap(14).AlignItems(ui.Stretch).Transition(cardMotion).Children(func() {
+					// Left Card: 6 Tactile Quick Filter Tiles (2 columns x 3 rows).
+					ui.Column(c).
+						Grow(1.35).
+						Padding(16, 18).
+						Gap(12).
+						Radius(14).
+						Background(pal.panel).
+						Border(1, pal.panelEdge).
+						Shadow(0, 4, 16, 0, pal.cardShadow).
+						Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+								ui.Text(c, "快捷筛选").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+								ui.Spacer(c)
+								ui.Text(c, "点击立即检索").FontSize(11).TextColor(pal.textFaint).SingleLine()
+							})
+
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
+								if filterTile(c, svgFile, pal.catDoc, pal.catDocBG, "PDF 文档", "ext:pdf", pal).Clicked() {
+									a.SetQueryInput("ext:pdf")
+								}
+								if filterTile(c, svgClock, pal.catTime, pal.catTimeBG, "最近 7 天", "dm:7d", pal).Clicked() {
+									a.SetQueryInput("dm:7d")
+								}
+							})
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
+								if filterTile(c, svgSpark, pal.catSize, pal.catSizeBG, "大于 10MB", "size:>10mb", pal).Clicked() {
+									a.SetQueryInput("size:>10mb")
+								}
+								if filterTile(c, svgImage, pal.catImage, pal.catImageBG, "图片素材", "ext:png|jpg|webp", pal).Clicked() {
+									a.SetQueryInput("ext:png|jpg|webp")
+								}
+							})
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
+								if filterTile(c, svgCode, pal.catCode, pal.catCodeBG, "代码文件", "ext:go|ts|py", pal).Clicked() {
+									a.SetQueryInput("ext:go|ts|py")
+								}
+								if filterTile(c, svgArchive, pal.catArchive, pal.catArchiveBG, "压缩包", "ext:zip|7z|rar", pal).Clicked() {
+									a.SetQueryInput("ext:zip|7z|rar")
+								}
+							})
+						})
+
+					// Right Card: Index Vitality (Ready) or Live First-Scan Card (Indexing).
+					a.renderIndexVitalityCard(c, snap, pal)
+				})
+
+				// Quiet frameless complementary syntax hint strip (zero overlap with the 6 tiles above).
+				ui.Row(c.Key("home-bento-row2")).
+					FillWidth().
+					Padding(2, 4).
+					Gap(6).
+					AlignItems(ui.Center).
+					Transition(staggeredCardMotion(60 * time.Millisecond)).
+					Children(func() {
+						ui.Text(c, "组合技巧").FontSize(11.5).FontWeight(500).TextColor(pal.textFaint).SingleLine()
+						for _, h := range homeSyntaxHints {
+							hint := h
+							if syntaxChip(c, hint.token, hint.desc, pal).Clicked() {
+								a.SetQueryInput(hint.token)
+							}
+						}
+					})
+			})
+		})
+}
+
+// renderIndexVitalityCard draws the right-hand Bento card: either live
+// first-scan progress with sweeping shimmer beam & volume badges, or the big
+// editorial ready-index vitality panel.
+func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal palette) {
+	ui.Column(c).
+		Grow(1).
+		Padding(16, 18).
+		Gap(12).
+		Radius(14).
+		Background(pal.panel).
+		Border(1, pal.panelEdge).
+		Shadow(0, 4, 16, 0, pal.cardShadow).
+		Children(func() {
+			switch {
+			case snap.Indexing:
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(28, 28).Radius(7).Center().Background(pal.accentSoft).Children(func() {
+						ui.Icon(c, svgDrive).Size(14, 14).TextColor(pal.accent)
+					})
+					ui.Column(c).Gap(1).Children(func() {
+						ui.Text(c, "本地索引建立中").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+						if snap.CurrentVolume != "" {
+							ui.Text(c, "当前: "+snap.CurrentVolume).FontSize(11).TextColor(pal.textMuted).SingleLine()
+						}
+					})
+				})
+
+				if len(snap.Volumes) > 0 {
+					current := indexVolumePosition(snap)
+					ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+						for i, v := range snap.Volumes {
+							state := "待扫描"
+							dot := pal.textFaint
+							active := false
+							if current > 0 {
+								switch {
+								case i+1 < current:
+									state = "完成"
+									dot = pal.dotReady
+								case i+1 == current:
+									state = "扫描中"
+									dot = pal.dotBuilding
+									active = true
+								}
+							}
+							name := strings.TrimRight(v.Root, `\/:`)
+							if name == "" {
+								name = v.Root
+							}
+							volumeChip(c, dot, name+": "+state, active, pal)
+						}
+					})
+				}
+
+				scanningSweepBar(c, pal)
+
+				stats := "已收录 " + formatCount(snap.IndexedNodes) + " 项"
+				if elapsed := formatIndexElapsed(snap.ElapsedMS); elapsed != "" {
+					stats += " · 已用 " + elapsed
+				}
+				ui.Text(c, stats).FontSize(13).FontWeight(600).TextColor(pal.accent).ContentTransition(numericRoll).SingleLine()
+
+				if snap.CommittedNodes > 0 {
+					ui.Row(c.Key("committed-hint")).FillWidth().Padding(7, 10).Gap(6).AlignItems(ui.Center).Radius(8).Background(pal.banner).Transition(bannerAnim).Children(func() {
+						ui.Icon(c, svgSpark).Size(12, 12).TextColor(pal.accent)
+						ui.Text(c, "已有 "+formatCount(snap.CommittedNodes)+" 项可立即搜索").
+							FontSize(11.5).FontWeight(500).TextColor(pal.accent).SingleLine()
+					})
+				}
+
+				ui.Spacer(c)
+				ui.Text(c, "索引只读取文件名与元数据，不上传、不修改任何文件；关闭窗口后会继续在后台建立。").
+					FontSize(10.5).TextColor(pal.textFaint)
+
+			case snap.IndexDone:
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "本地索引").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+					ui.Spacer(c)
+					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(7, 7).Radius(4).Background(pal.dotReady)
+						ui.Text(c, "已就绪").FontSize(11).FontWeight(600).TextColor(pal.okText).SingleLine()
+					})
+				})
+
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, formatCount(snap.IndexedNodes)).
+						FontSize(34).FontWeight(700).TextColor(pal.textStrong).ContentTransition(numericRoll).SingleLine()
+					ui.Text(c, "项文件与目录已建档").FontSize(12).TextColor(pal.textMuted).SingleLine()
+				})
+
+				if len(snap.Volumes) > 0 {
+					ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+						for _, v := range snap.Volumes {
+							name := strings.TrimRight(v.Root, `\/:`)
+							if name == "" {
+								name = v.Root
+							}
+							volumeChip(c, pal.dotReady, name+": 就绪", false, pal)
+						}
+					})
+				} else {
+					ui.Text(c, "只读监听磁盘变动 · 零上传").FontSize(11.5).TextColor(pal.textMuted).SingleLine()
+				}
+
+				ui.Spacer(c)
+				ui.Box(c).FillWidth().Height(1).Background(pal.panelEdge)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "本地只读 · 零上传").FontSize(11).TextColor(pal.textFaint).SingleLine()
+					ui.Spacer(c)
+					if ghostActionButton(c, nil, "索引详情 →", pal).Clicked() {
+						a.syncUIQueryAfterRender()
+						if !a.SettingsOpen() {
+							a.ToggleSettings()
+						}
+						a.SetSettingsSection(SettingsSectionIndex)
+					}
+				})
+
+			default:
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "本地索引").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+					ui.Spacer(c)
+					ui.Box(c).Size(7, 7).Radius(4).Background(pal.dotWarn)
+				})
+				ui.Text(c, "等待连接本地服务").FontSize(14).FontWeight(600).TextColor(pal.textBody).SingleLine()
+				ui.Text(c, "输入关键词或 DSL 条件以检索文件，连接恢复后将自动同步状态。").FontSize(11.5).TextColor(pal.textMuted)
+				ui.Spacer(c)
+				if ghostActionButton(c, svgReset, "重新连接", pal).Clicked() {
+					a.RetrySearch()
+				}
+			}
+		})
+}
+
+// renderSearchWorkspace draws the active search mode: compact command search
+// bar, clickable 4-column table header, virtualized list and optional preview.
+func (a *App) renderSearchWorkspace(
+	c *ui.Context,
+	snap SearchSnapshot,
+	count, selIdx int,
+	curSort uint8,
+	curDesc, previewOpen, wantFocus bool,
+	pal palette,
+) {
+	// Compact elevated search strip at top of workspace.
+	ui.Row(c).FillWidth().Padding(8, 14).Gap(8).AlignItems(ui.Center).Background(pal.window).Children(func() {
+		searchBox := ui.Row(c).
+			Grow(1).
+			Height(38).
+			Padding(0, 12).
+			Gap(8).
+			AlignItems(ui.Center).
+			Radius(10).
+			Background(pal.panel).
+			Border(1, pal.panelEdge).
+			Shadow(0, 2, 8, 0, pal.cardShadow).
+			Transition(colorEase)
+		searchBox.Children(func() {
+			ui.Icon(c, svgSearch).Size(15, 15).TextColor(pal.accent)
+			input := ui.TextInput(c, &a.uiQueryBuf).
+				Placeholder("搜索文件或输入条件（例：报告 ext:pdf dm:7d !temp）").
+				Background(ui.Transparent).
+				Border(0, ui.Transparent).
+				Padding(0, 2).
+				Grow(1)
+			if wantFocus {
+				input.Focus()
+			}
+			if input.Focused() {
+				searchBox.Border(1.5, pal.accent).Shadow(0, 0, 12, 0, pal.accentGlow)
+			}
+			if a.uiQueryBuf != "" {
+				if iconButton(c, svgClose, "清除搜索", false, pal).Clicked() {
+					a.SetQueryInput("")
+					a.mu.Lock()
+					a.focusSearchNextFrame = true
+					a.mu.Unlock()
+				}
+			}
+		})
+	})
+	a.syncUIQueryAfterRender()
+
+	// Elevated split surface: 4-column table + optional animated preview pane.
+	ui.Row(c).Fill().Grow(1).Padding(0, 14, 10, 14).Children(func() {
+		ui.Row(c).
+			Fill().
+			Grow(1).
+			Radius(12).
+			Clip().
+			Background(pal.panel).
+			Border(1, pal.panelEdge).
+			Shadow(0, 4, 16, 0, pal.cardShadow).
+			Children(func() {
+				ui.Column(c).Fill().Grow(1).Children(func() {
+					if snap.Indexing && snap.QueryText != "" {
+						ui.Row(c.Key("incomplete-banner")).FillWidth().Padding(6, 14).Background(pal.banner).Transition(bannerAnim).Children(func() {
+							ui.Text(c, "索引仍在建立，结果可能不完整，完成后会自动刷新。").
+								FontSize(12).TextColor(pal.accent).SingleLine()
+						})
+					}
+
+					// Clickable 4-column header.
+					toggleSort := func(order uint8) {
+						if curSort == order {
+							a.SetSort(order, !curDesc)
+						} else {
+							a.SetSort(order, false)
+						}
+					}
+					ui.Row(c).FillWidth().Height(34).Padding(0, 14).Gap(12).AlignItems(ui.Center).Background(pal.header).Children(func() {
+						if sortColumnHeader(c, "名称", curSort == uint8(query.SortByName), curDesc, 240, pal).Clicked() {
+							toggleSort(uint8(query.SortByName))
+						}
+						ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(8).Children(func() {
+							ui.Text(c, "路径").FontSize(12).FontWeight(500).TextColor(pal.textMuted).SingleLine()
+							if curSort != uint8(query.SortByRelevance) {
+								if ghostActionButton(c, svgReset, "恢复相关度", pal).Clicked() {
+									a.SetSort(uint8(query.SortByRelevance), false)
+								}
+							}
+						})
+						if sortColumnHeader(c, "大小", curSort == uint8(query.SortBySize), curDesc, 92, pal).Clicked() {
+							toggleSort(uint8(query.SortBySize))
+						}
+						if sortColumnHeader(c, "修改时间", curSort == uint8(query.SortByModTime), curDesc, 136, pal).Clicked() {
+							toggleSort(uint8(query.SortByModTime))
+						}
+					})
+					ui.Box(c).FillWidth().Height(1).Background(pal.panelEdge)
+
+					if count == 0 {
+						switch {
+						case snap.Loading:
+							renderCenteredEmptyMessage(c, "正在查询...", "", pal)
+						case snap.Indexing && snap.QueryText != "" && snap.Error == "" && !snap.Disconnected:
+							renderCenteredEmptyMessage(c, "索引仍在建立，结果可能不完整，完成后会自动刷新。", "", pal)
+						default:
+							renderCenteredEmptyMessage(c, "未找到匹配文件", "尝试减少筛选条件或检查拼写", pal)
+						}
+					} else {
+						ui.List(c, &a.listState, count, func(i int) {
+							row, ok := snap.RowAt(i)
+							selected := i == selIdx
+
+							r := ui.Row(c).FillWidth().Height(38).AlignItems(ui.Center).Transition(colorEase)
+							bg := pal.panel
+							if selected {
+								bg = pal.rowSelected
+							} else if r.Hovered() {
+								bg = pal.rowHover
+							}
+							r.Background(bg).Children(func() {
+								barColor := bg
+								if selected {
+									barColor = pal.accent
+								}
+								ui.Box(c).Width(2).FillHeight().Background(barColor).Transition(colorEase)
+
+								ui.Row(c).Fill().Grow(1).Padding(0, 12).Gap(12).AlignItems(ui.Center).Children(func() {
+									if !ok {
+										ui.Text(c, "加载视口中...").FontSize(12).TextColor(pal.textFaint).SingleLine()
+										return
+									}
+									isDir := (row.Flags & storage.FlagDir) != 0
+									nameColor := pal.text
+									if selected {
+										nameColor = pal.selectedText
+									}
+									ui.Row(c).Width(240).Gap(8).AlignItems(ui.Center).Children(func() {
+										if bmp := a.icons.IconFor(row.Name, row.Path, isDir); bmp != nil {
+											ui.Image(c, bmp).Size(18, 18)
+										}
+										spans := BuildHighlightSpans(row.Name, row.Highlights, nameColor, pal.hitText, pal.hitBG)
+										ui.RichText(c, spans...).Grow(1).FontSize(13).SingleLine()
+									})
+									ui.Text(c, filepath.Dir(row.Path)).Grow(1).FontSize(12).TextColor(pal.textMuted).SingleLine()
+									ui.Text(c, formatSize(row.Size, isDir)).Width(92).FontSize(12).TextColor(pal.textBody).SingleLine()
+									ui.Text(c, formatModTime(row.ModTime)).Width(136).FontSize(12).TextColor(pal.textMuted).SingleLine()
+								})
+							})
+							if ok {
+								if cleanPath, err := platform.ValidateAbsolutePath(row.Path); err == nil {
+									dragPath := cleanPath
+									r.DragDataFrom(func() transfer.Data {
+										d, err := transfer.FileData(dragPath)
+										if err != nil {
+											return transfer.Data{}
+										}
+										return d
+									})
+								}
+							}
+							if r.RowClicked() {
+								a.SelectRow(i)
+							}
+							if r.RowDoubleClicked() {
+								a.SelectRow(i)
+								_ = a.OpenSelected()
+							}
+							if r.RightClicked() {
+								a.ShowContextMenuForRow(i)
+							}
+						}).Fill().Grow(1)
+					}
+				})
+
+				if previewOpen {
+					ui.Row(c.Key("preview-pane")).FillHeight().Transition(previewMotion).Children(func() {
+						ui.Box(c).Width(1).FillHeight().Background(pal.panelEdge)
+						renderPreviewPane(c, a.previewMgr.Snapshot(), pal)
+					})
+				}
+			})
+	})
+}
+
+// renderShortcutHints draws tactile keycaps for primary keyboard actions when
+// no result summary occupies the left side of the footer.
+func renderShortcutHints(c *ui.Context, pal palette) {
+	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			kbdCap(c, "Enter", pal)
+			ui.Text(c, "打开").FontSize(11).TextColor(pal.textMuted).SingleLine()
+		})
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			kbdCap(c, "Ctrl+Enter", pal)
+			ui.Text(c, "定位").FontSize(11).TextColor(pal.textMuted).SingleLine()
+		})
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			kbdCap(c, "Tab", pal)
+			ui.Text(c, "预览").FontSize(11).TextColor(pal.textMuted).SingleLine()
+		})
+	})
+}
+
+// footerSummary formats the left-side footer text in user-facing terms,
+// returning "" when no query results or status message are active so keycaps show.
+func footerSummary(snap SearchSnapshot, statusMsg string) string {
+	var summary string
+	switch {
+	case snap.Truncated:
+		summary = fmt.Sprintf("已显示前 %s / 共 %s 项 · %.1f ms",
+			formatCount(uint64(snap.Retained)),
+			formatCount(snap.Total),
+			float64(snap.CostMicros)/1000.0,
+		)
+	case snap.Total > 0:
+		summary = fmt.Sprintf("共 %s 项 · %.1f ms",
+			formatCount(snap.Total),
+			float64(snap.CostMicros)/1000.0,
+		)
+	}
+	if statusMsg != "" {
+		if summary != "" {
+			return statusMsg + "  ·  " + summary
+		}
+		return statusMsg
+	}
+	return summary
+}
+
+// indexAnchorState derives the persistent four-state index anchor dot color,
+// label text, pill background and foreground color.
+func indexAnchorState(snap SearchSnapshot, pal palette) (ui.Color, string, ui.Color, ui.Color) {
 	switch {
 	case snap.Disconnected:
-		return "未连接本地 Daemon", pal.errorBG, pal.errorText
+		return pal.dotError, "未连接本地 Daemon", pal.errorBG, pal.errorText
 	case snap.Indexing:
 		label := "正在建立索引"
 		if pos := indexVolumePosition(snap); pos > 0 {
@@ -287,85 +688,52 @@ func indexAnchorLabel(snap SearchSnapshot, pal palette) (string, ui.Color, ui.Co
 		if elapsed := formatIndexElapsed(snap.ElapsedMS); elapsed != "" {
 			label += " · 已用 " + elapsed
 		}
-		return label, pal.banner, pal.accent
+		return pal.dotBuilding, label, pal.banner, pal.accent
 	case !snap.IndexDone && (snap.IndexError != "" || snap.IndexedNodes > 0):
-		return "部分磁盘未完成 · 已索引 " + formatCount(snap.IndexedNodes) + " 项", pal.warnBG, pal.warnText
+		return pal.dotWarn, "部分磁盘未完成 · 已索引 " + formatCount(snap.IndexedNodes) + " 项", pal.warnBG, pal.warnText
 	case snap.IndexDone:
-		return "索引已就绪 · " + formatCount(snap.IndexedNodes) + " 项", pal.header, pal.textMuted
+		return pal.dotReady, "索引已就绪 · " + formatCount(snap.IndexedNodes) + " 项", pal.chipBG, pal.textMuted
 	default:
-		return "未连接本地 Daemon", pal.errorBG, pal.errorText
+		return pal.dotError, "未连接本地 Daemon", pal.errorBG, pal.errorText
 	}
 }
 
-// renderColdStartPanel draws the first-scan panel that replaces the empty
-// result area until the daemon finishes its initial index build.
-func renderColdStartPanel(c *ui.Context, snap SearchSnapshot, pal palette) {
-	ui.Column(c).Fill().Grow(1).Padding(24).Gap(6).Children(func() {
-		ui.Text(c, "正在为你的电脑建立搜索索引").FontSize(15).TextColor(pal.textBody).SingleLine()
-		if chips := indexVolumeChips(snap); chips != "" {
-			ui.Text(c, chips).FontSize(12).TextColor(pal.textMuted).SingleLine()
+// renderCenteredEmptyMessage renders a quiet centered message inside Search Mode.
+func renderCenteredEmptyMessage(c *ui.Context, title, subtitle string, pal palette) {
+	ui.Column(c).Fill().Grow(1).Center().Padding(24).Gap(6).Children(func() {
+		ui.Text(c, title).FontSize(14).FontWeight(500).TextColor(pal.textBody).SingleLine()
+		if subtitle != "" {
+			ui.Text(c, subtitle).FontSize(12).TextColor(pal.textFaint).SingleLine()
 		}
-		if snap.CurrentVolume != "" {
-			ui.Text(c, "当前: "+snap.CurrentVolume).FontSize(12).TextColor(pal.textMuted).SingleLine()
-		}
-		stats := "已收录 " + formatCount(snap.IndexedNodes) + " 项"
-		if elapsed := formatIndexElapsed(snap.ElapsedMS); elapsed != "" {
-			stats += " · 已用 " + elapsed
-		}
-		ui.Text(c, stats).FontSize(12).TextColor(pal.accent).SingleLine()
-		ui.Text(c, "索引只读取文件名与元数据，不上传、不修改任何文件；关闭窗口后会继续在后台建立。").
-			FontSize(11).TextColor(pal.textFaint).SingleLine()
 	})
-}
-
-// indexVolumeChips renders one chip per volume with its phase derived from the
-// current volume position.
-func indexVolumeChips(snap SearchSnapshot) string {
-	if len(snap.Volumes) == 0 {
-		return ""
-	}
-	current := indexVolumePosition(snap)
-	parts := make([]string, 0, len(snap.Volumes))
-	for i, v := range snap.Volumes {
-		state := "待扫描"
-		if current > 0 {
-			switch {
-			case i+1 < current:
-				state = "完成"
-			case i+1 == current:
-				state = "扫描中"
-			}
-		}
-		name := strings.TrimRight(v.Root, `\/:`)
-		if name == "" {
-			name = v.Root
-		}
-		parts = append(parts, name+": "+state)
-	}
-	return strings.Join(parts, " | ")
 }
 
 // indexVolumePosition reports the 1-based position of the volume being scanned
 // within snap.Volumes, or 0 when it cannot be determined.
 func indexVolumePosition(snap SearchSnapshot) int {
-	if snap.CurrentVolume == "" {
+	if snap.CurrentVolume == "" || len(snap.Volumes) == 0 {
 		return 0
 	}
+	want := normalizeVolumeRoot(snap.CurrentVolume)
 	for i, v := range snap.Volumes {
-		if v.Root == snap.CurrentVolume {
+		if normalizeVolumeRoot(v.Root) == want {
 			return i + 1
 		}
 	}
 	return 0
 }
 
+func normalizeVolumeRoot(root string) string {
+	return strings.ToUpper(strings.TrimRight(strings.TrimSpace(root), `\/`))
+}
+
 func formatIndexElapsed(ms int64) string {
-	if ms <= 0 {
+	if ms < 1000 {
 		return ""
 	}
 	secs := ms / 1000
-	if secs <= 0 {
-		return "不足 1 秒"
+	if secs < 60 {
+		return fmt.Sprintf("%d 秒", secs)
 	}
-	return fmt.Sprintf("%d 秒", secs)
+	return fmt.Sprintf("%d 分 %d 秒", secs/60, secs%60)
 }
