@@ -190,6 +190,26 @@ func TestRedesignColdStartCardAndCommittedNodes(t *testing.T) {
 	}
 }
 
+func TestScanProgressFractionAdvancesMonotonically(t *testing.T) {
+	vols := []ipc.VolumeScanStatus{
+		{Root: `C:\`, Mode: "batch"},
+		{Root: `D:\`, Mode: "batch"},
+		{Root: `E:\`, Mode: "batch"},
+	}
+	s0 := scanProgressFraction(SearchSnapshot{Volumes: vols, CurrentVolume: `C:\`, IndexedNodes: 0})
+	s1 := scanProgressFraction(SearchSnapshot{Volumes: vols, CurrentVolume: `C:\`, IndexedNodes: 150000})
+	s2 := scanProgressFraction(SearchSnapshot{Volumes: vols, CurrentVolume: `C:\`, IndexedNodes: 900000})
+	s3 := scanProgressFraction(SearchSnapshot{Volumes: vols, CurrentVolume: `D:\`, IndexedNodes: 950000})
+	s4 := scanProgressFraction(SearchSnapshot{Volumes: vols, CurrentVolume: `E:\`, IndexedNodes: 1200000})
+
+	if s0 < 0.08 || s4 > 0.95 {
+		t.Fatalf("bounds violated: s0=%.3f s4=%.3f, want in [0.08, 0.95]", s0, s4)
+	}
+	if !(s0 < s1 && s1 < s2 && s2 < s3 && s3 < s4) {
+		t.Fatalf("progress not strictly advancing: %.3f -> %.3f -> %.3f -> %.3f -> %.3f", s0, s1, s2, s3, s4)
+	}
+}
+
 // TestRedesignReadyChipsTriggerQuery verifies the ready empty state offers
 // clickable quick-filter chips that populate the search box and trigger search.
 func TestRedesignReadyChipsTriggerQuery(t *testing.T) {

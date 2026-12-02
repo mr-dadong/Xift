@@ -365,7 +365,7 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 					})
 				}
 
-				scanningSweepBar(c, pal)
+				scanningSweepBar(c, snap, pal)
 
 				stats := "已收录 " + formatCount(snap.IndexedNodes) + " 项"
 				if elapsed := formatIndexElapsed(snap.ElapsedMS); elapsed != "" {
