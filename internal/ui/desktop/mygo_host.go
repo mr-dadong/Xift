@@ -54,15 +54,16 @@ func NewMyGoWindowHost() *MyGoWindowHost {
 // maximized or closed the way users expect.
 func windowOptionsForMode(_ WindowMode, view func(c *ui.Context)) mygo.WindowOptions {
 	return mygo.WindowOptions{
-		Title:     "Xift",
-		Width:     1120,
-		Height:    720,
-		MinWidth:  720,
-		MinHeight: 460,
+		Title:         "Xift",
+		Width:         1120,
+		Height:        720,
+		MinWidth:      720,
+		MinHeight:     460,
+		TitleBarStyle: mygo.TitleBarHiddenInset,
 		// The window fills this color until the first frame paints, so a light
 		// desktop never sees a dark flash; it follows the appearance like the
 		// palette's window faces.
-		BackgroundColor: "light-dark(#f6f7f9, #16181d)",
+		BackgroundColor: "light-dark(#f4f2ee, #131312)",
 		Content:         ui.View(view),
 	}
 }

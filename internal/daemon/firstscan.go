@@ -59,6 +59,7 @@ type firstScan struct {
 	scanning     atomic.Bool
 	done         atomic.Bool
 	indexedNodes atomic.Uint64
+	startedAt    atomic.Int64
 	elapsedMS    atomic.Int64
 
 	mu            sync.Mutex
@@ -171,7 +172,14 @@ func (s scanQueueSink) WriteRecord(rec provider.ScanRecord) error {
 func (f *firstScan) run(ctx context.Context) {
 	defer f.wg.Done()
 	start := time.Now()
-	defer func() { f.elapsedMS.Store(time.Since(start).Milliseconds()) }()
+	f.startedAt.Store(start.UnixNano())
+	defer func() {
+		elapsed := time.Since(start).Milliseconds()
+		if elapsed < 1 {
+			elapsed = 1
+		}
+		f.elapsedMS.Store(elapsed)
+	}()
 
 	vols := f.cfg.Volumes
 	queueCap := f.queueCapacity
@@ -333,8 +341,18 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 	if f.store != nil {
 		committed = f.store.LiveCount()
 	}
+	scanning := f.scanning.Load()
+	elapsed := f.elapsedMS.Load()
+	if scanning {
+		if started := f.startedAt.Load(); started > 0 {
+			live := time.Since(time.Unix(0, started)).Milliseconds()
+			if live > elapsed {
+				elapsed = live
+			}
+		}
+	}
 	return ipc.IndexStatus{
-		Scanning:       f.scanning.Load(),
+		Scanning:       scanning,
 		Done:           f.done.Load(),
 		IndexedNodes:   f.indexedNodes.Load(),
 		CommittedNodes: committed,
@@ -342,7 +360,7 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 		LastError:      lastErr,
 		Volumes:        f.volumes,
 		Workers:        f.cfg.ScanWorkers,
-		ElapsedMS:      f.elapsedMS.Load(),
+		ElapsedMS:      elapsed,
 	}
 }
 
