@@ -35,6 +35,8 @@ var (
 	svgCode = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5L2.5 8L5.5 11.5"/><path d="M10.5 4.5L13.5 8L10.5 11.5"/><path d="M9 3.5L7 12.5"/></svg>`))
 
 	svgArchive = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="3" rx="1"/><path d="M3.5 6V12C3.5 12.6 3.9 13 4.5 13H11.5C12.1 13 12.5 12.6 12.5 12V6"/><path d="M6.5 9H9.5"/></svg>`))
+
+	svgSnowflake = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 2V14"/><path d="M2.8 5L13.2 11"/><path d="M13.2 5L2.8 11"/><path d="M6.3 3.4L8 5L9.7 3.4"/><path d="M6.3 12.6L8 11L9.7 12.6"/></svg>`))
 )
 
 // allEmbeddedSVGs returns every built-in icon for verification in tests.
@@ -55,5 +57,6 @@ func allEmbeddedSVGs() []*ui.SVG {
 		svgImage,
 		svgCode,
 		svgArchive,
+		svgSnowflake,
 	}
 }
