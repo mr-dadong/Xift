@@ -316,57 +316,113 @@ func scanProgressFraction(snap SearchSnapshot) float32 {
 	return float32(frac)
 }
 
+type snowFlakeSpec struct {
+	key    string
+	period time.Duration
+	phase  float64
+	size   float32
+	driftX float64
+	swayX  float64
+	dropY  float64
+	spin   float32
+	isIcon bool
+}
+
+var scanSnowFlakes = []snowFlakeSpec{
+	{key: "sf1", period: 1600 * time.Millisecond, phase: 0.00, size: 9, driftX: -22, swayX: 4.5, dropY: 13, spin: 120, isIcon: true},
+	{key: "sf2", period: 2000 * time.Millisecond, phase: 0.22, size: 7, driftX: -36, swayX: -5.0, dropY: 15, spin: -150, isIcon: true},
+	{key: "sf3", period: 1450 * time.Millisecond, phase: 0.45, size: 8, driftX: -14, swayX: 3.5, dropY: 12, spin: 90, isIcon: true},
+	{key: "sf4", period: 2200 * time.Millisecond, phase: 0.68, size: 6, driftX: -44, swayX: -4.0, dropY: 14, spin: -110, isIcon: true},
+	{key: "sf5", period: 1300 * time.Millisecond, phase: 0.15, size: 3.5, driftX: -28, swayX: 5.5, dropY: 11, spin: 0, isIcon: false},
+	{key: "sf6", period: 1750 * time.Millisecond, phase: 0.58, size: 3.0, driftX: -18, swayX: -3.5, dropY: 13, spin: 0, isIcon: false},
+}
+
 // scanningSweepBar renders a unidirectional forward-advancing progress bar
-// with a continuous left-to-right luminous shimmer wave and a pulsing glowing
-// comet leading head (no ping-pong bounce, no fake percentage text).
+// with a left-to-right luminous shimmer wave, a refined ice-blue leading glow,
+// and delicate snowflakes fluttering gently off the advancing head.
 func scanningSweepBar(c *ui.Context, snap SearchSnapshot, pal palette) {
-	track := ui.Box(c).
-		FillWidth().
-		Height(6).
-		Radius(3).
-		Background(pal.chipBG)
-	pct := track.AnimateTo("scan-fill", scanProgressFraction(snap)*100, ui.Smooth)
-	track.Children(func() {
-		fill := ui.Box(c).
-			WidthPercent(pct).
-			FillHeight().
+	// 24px stage gives drifting snowflakes breathing room below the 6px track.
+	stage := ui.Box(c).FillWidth().Height(24).Padding(5, 0, 13, 0)
+	pct := stage.AnimateTo("scan-fill", scanProgressFraction(snap)*100, ui.Smooth)
+	stage.Children(func() {
+		track := ui.Box(c).
+			FillWidth().
+			Height(6).
 			Radius(3).
-			LinearGradient(ui.LinearGradient{
-				Angle: 90,
-				Stops: []ui.GradientStop{
-					{At: 0, Color: pal.accent},
-					{At: 1, Color: pal.shimmerHi},
-				},
-			})
-		wave := fill.Loop("scan-wave", 1500*time.Millisecond, ui.EaseOut)
-		pulse := fill.Loop("head-pulse", 950*time.Millisecond, ui.Bounce(ui.EaseInOut))
-		fill.Children(func() {
-			// Unidirectional left-to-right luminous shimmer inside the clipped fill.
-			ui.Box(c).Fill().Radius(3).Clip().Children(func() {
-				ui.Box(c).
-					WidthPercent(38).
-					FillHeight().
-					Opacity(0.55*(1-0.4*wave)).
-					LinearGradient(ui.LinearGradient{
-						Angle: 90,
-						Stops: []ui.GradientStop{
-							{At: 0, Color: ui.Transparent},
-							{At: 0.5, Color: pal.onAccent},
-							{At: 1, Color: ui.Transparent},
-						},
-					}).
-					TranslatePercent(-100+360*wave, 0)
-			})
-			// Glowing comet leading head anchored at the advancing right tip.
-			ui.Box(c).
-				Absolute().
-				Right(0).
-				Top(0).
-				Size(10, 6).
+			Background(pal.chipBG)
+		track.Children(func() {
+			fill := ui.Box(c).
+				WidthPercent(pct).
+				FillHeight().
 				Radius(3).
-				Background(pal.onAccent).
-				Opacity(0.65+0.35*pulse).
-				Shadow(0, 0, 8+6*pulse, 1.5, pal.shimmerHi)
+				LinearGradient(ui.LinearGradient{
+					Angle: 90,
+					Stops: []ui.GradientStop{
+						{At: 0, Color: pal.accent},
+						{At: 0.75, Color: pal.shimmerHi},
+						{At: 1, Color: pal.shimmerHi},
+					},
+				})
+			wave := fill.Loop("scan-wave", 1500*time.Millisecond, ui.EaseOut)
+			pulse := fill.Loop("head-pulse", 1100*time.Millisecond, ui.Bounce(ui.EaseInOut))
+			fill.Children(func() {
+				// Unidirectional left-to-right luminous shimmer inside the clipped fill.
+				ui.Box(c).Fill().Radius(3).Clip().Children(func() {
+					ui.Box(c).
+						WidthPercent(36).
+						FillHeight().
+						Opacity(0.50*(1-0.35*wave)).
+						LinearGradient(ui.LinearGradient{
+							Angle: 90,
+							Stops: []ui.GradientStop{
+								{At: 0, Color: ui.Transparent},
+								{At: 0.5, Color: pal.onAccent},
+								{At: 1, Color: ui.Transparent},
+							},
+						}).
+						TranslatePercent(-100+360*wave, 0)
+				})
+
+				// Soft ice-blue leading tip with subtle breathing aura.
+				ui.Box(c).
+					Absolute().
+					Right(-2).
+					Top(-1).
+					Size(8, 8).
+					Radius(4).
+					Background(pal.shimmerHi).
+					Opacity(0.70+0.30*pulse).
+					Shadow(0, 0, 7+5*pulse, 1, pal.accentGlow).
+					Center().
+					Children(func() {
+						ui.Box(c).Size(4, 4).Radius(2).Background(pal.onAccent).Opacity(0.85)
+					})
+
+				// Delicate snowflakes & micro-crystals drifting downward from the advancing head.
+				for _, sf := range scanSnowFlakes {
+					raw := fill.Loop(sf.key, sf.period, ui.Linear)
+					p := math.Mod(float64(raw)+sf.phase, 1.0)
+					alpha := float32(math.Sin(math.Pi * p))
+					dx := float32(sf.driftX*p + sf.swayX*math.Sin(2*math.Pi*p))
+					dy := float32(-3.0 + sf.dropY*p)
+
+					flake := ui.Box(c).
+						Absolute().
+						Right(-2).
+						Top(0).
+						Size(sf.size, sf.size).
+						Center().
+						Opacity(alpha*0.85).
+						Translate(dx, dy)
+					if sf.isIcon {
+						flake.Rotate(sf.spin * float32(p)).Children(func() {
+							ui.Icon(c, svgSnowflake).Size(sf.size, sf.size).TextColor(pal.accent)
+						})
+					} else {
+						flake.Radius(sf.size / 2).Background(pal.shimmerHi)
+					}
+				}
+			})
 		})
 	})
 }
