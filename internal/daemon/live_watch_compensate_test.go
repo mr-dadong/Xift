@@ -83,10 +83,13 @@ func TestCompensationRemovesVanishedRows(t *testing.T) {
 	}, 10*time.Millisecond, func(s *storage.Engine) {
 		seedFile(t, s, 40, 1, "keep.txt")
 		seedFile(t, s, 50, 1, "ghost.txt")
+		// Assert the precondition where it is deterministic: once the watcher
+		// starts, a fast compensation may already have removed the ghost, which
+		// made this check a race against the very thing it was setting up.
+		if got := searchTotal(t, s, "ghost"); got != 1 {
+			t.Fatalf("precondition: ghost hits = %d, want 1", got)
+		}
 	})
-	if got := searchTotal(t, store, "ghost"); got != 1 {
-		t.Fatalf("precondition: ghost hits = %d, want 1", got)
-	}
 	waitFor(t, "compensation finished", func() bool {
 		state, v := volumeState(w)
 		return state == string(watchStateWatching) && v.stale == "" && v.compensated >= 1
