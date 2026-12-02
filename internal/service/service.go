@@ -22,8 +22,10 @@ type State string
 
 const (
 	StateUnsupported  State = "unsupported"
+	StateUnknown      State = "unknown"
 	StateNotInstalled State = "not_installed"
 	StateStopped      State = "stopped"
+	StateStarting     State = "starting"
 	StateRunning      State = "running"
 )
 

@@ -97,6 +97,8 @@ type AdminHandler interface {
 
 // ServerOptions configures IPC Server resource limits and timer injection.
 type ServerOptions struct {
+	// OnShutdown 仅由普通权限 Daemon 设置，在回复认证客户端后发起干净关停。
+	OnShutdown  func()
 	MaxConns    int
 	IdleTimeout time.Duration
 	AfterFunc   func(d time.Duration, f func()) Timer
@@ -104,6 +106,7 @@ type ServerOptions struct {
 
 // Server serves the Xift binary viewport RPC protocol over a Listener.
 type Server struct {
+	onShutdown  func()
 	backend     Backend
 	maxConns    int
 	idleTimeout time.Duration
@@ -135,6 +138,7 @@ func NewServer(backend Backend, opts ServerOptions) *Server {
 		af = stdAfterFunc
 	}
 	return &Server{
+		onShutdown:  opts.OnShutdown,
 		backend:     backend,
 		maxConns:    maxConns,
 		idleTimeout: idle,
@@ -704,7 +708,19 @@ func (cs *connState) handleRecordOpen(reqID uint32, req *RecordOpenReq) {
 	}()
 }
 
+const daemonShutdownOp = "daemon.shutdown"
+
 func (cs *connState) handleAdmin(reqID uint32, req *AdminReq) {
+	if req.Op == daemonShutdownOp {
+		if cs.server.onShutdown == nil || req.Payload != "" {
+			cs.writeError(reqID, ErrBadRequest, "daemon shutdown is not available")
+			return
+		}
+		if err := cs.writeMessage(reqID, &AdminAck{}); err == nil {
+			cs.server.onShutdown()
+		}
+		return
+	}
 	handler, ok := cs.server.backend.(AdminHandler)
 	if !ok {
 		cs.writeError(reqID, ErrBadRequest, "administrative operations are not supported by this daemon")

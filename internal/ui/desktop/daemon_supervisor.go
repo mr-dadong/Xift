@@ -32,12 +32,14 @@ type DaemonProbe func(ctx context.Context) error
 
 // DaemonSupervisorConfig configures the tray host's daemon supervision.
 type DaemonSupervisorConfig struct {
-	Probe        DaemonProbe
-	Spawn        DaemonSpawner
-	ProbeTimeout time.Duration
-	RetryBase    time.Duration
-	RetryMax     time.Duration
-	OnError      func(error)
+	// ServiceOwnsEndpoint 在 Windows 判断系统服务是否已接管该端点。
+	ServiceOwnsEndpoint func() (bool, error)
+	Probe               DaemonProbe
+	Spawn               DaemonSpawner
+	ProbeTimeout        time.Duration
+	RetryBase           time.Duration
+	RetryMax            time.Duration
+	OnError             func(error)
 }
 
 // DaemonSupervisorStats reports daemon supervision state and counters.
@@ -113,11 +115,27 @@ func (s *DaemonSupervisor) run(ctx context.Context) {
 			probeCtx, cancel := context.WithTimeout(ctx, s.cfg.ProbeTimeout)
 			err := s.cfg.Probe(probeCtx)
 			cancel()
+			s.mu.Lock()
+			s.adopted = err == nil
+			s.mu.Unlock()
 			if err == nil {
-				s.mu.Lock()
-				s.adopted = true
-				s.mu.Unlock()
-				return
+				if s.cfg.ServiceOwnsEndpoint == nil || !sleepContext(ctx, s.cfg.RetryBase) {
+					return
+				}
+				continue
+			}
+		}
+		if s.cfg.ServiceOwnsEndpoint != nil {
+			managed, err := s.cfg.ServiceOwnsEndpoint()
+			if err != nil {
+				s.report(err)
+			}
+			// 安装器先注册再交接。服务已注册时，即使尚未连通也要留出端点。
+			if managed || err != nil {
+				if !sleepContext(ctx, s.cfg.RetryBase) {
+					return
+				}
+				continue
 			}
 		}
 		if ctx.Err() != nil {

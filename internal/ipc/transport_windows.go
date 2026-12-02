@@ -405,6 +405,62 @@ type pipeConn struct {
 	writeDeadline atomic.Int64
 }
 
+// StopWindowsDaemon 请求同用户 Daemon 正常保存并退出。端点为空闲时可以直接启动服务。
+func StopWindowsDaemon(ctx context.Context, endpoint string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	conn, err := DialTransport(ctx, endpoint)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	pipe := conn.(*pipeConn)
+	defer pipe.Close()
+	deadline, _ := ctx.Deadline()
+	if err := pipe.SetDeadline(deadline); err != nil {
+		return err
+	}
+	pid, err := getNamedPipeServerPID(pipe.handle)
+	if err != nil {
+		return err
+	}
+	// 先取得进程的等待句柄，再发送请求，避免 PID 在关停后被其他进程复用。
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(process)
+	client, err := newClientFromConn(ctx, pipe, "xift-service")
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if _, err := client.Admin(ctx, daemonShutdownOp, nil); err != nil {
+		return err
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return context.DeadlineExceeded
+	}
+	event, err := windows.WaitForSingleObject(process, uint32(remaining.Milliseconds()))
+	if err != nil {
+		return err
+	}
+	if event != windows.WAIT_OBJECT_0 {
+		return context.DeadlineExceeded
+	}
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(process, &exitCode); err != nil {
+		return err
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("ipc: ordinary daemon exited with code %d", exitCode)
+	}
+	return nil
+}
+
 func newPipeConn(h windows.Handle, name string) (*pipeConn, error) {
 	ev, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {

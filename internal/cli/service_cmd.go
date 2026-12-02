@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/service"
 	"github.com/mr-dadong/Xift/internal/storage"
 )
 
 var (
-	serviceInstallFn   = service.Install
+	serviceInstallFn = func(cfg service.InstallConfig) error {
+		return service.Install(cfg, ipc.StopWindowsDaemon)
+	}
 	serviceUninstallFn = service.Uninstall
 	serviceStatusFn    = service.QueryStatus
 )

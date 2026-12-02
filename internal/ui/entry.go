@@ -10,11 +10,13 @@ import (
 	"io"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/mr-dadong/Xift/internal/service"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/desktop"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
@@ -101,13 +103,20 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 			mygo.Theme.SetSource(themeSourceForMode(mode))
 		},
 	})
-	daemonSupervisor := desktop.NewDaemonSupervisor(desktop.DaemonSupervisorConfig{
+	daemonConfig := desktop.DaemonSupervisorConfig{
 		Probe: desktop.NewIPCDaemonProbe(endpoint),
 		Spawn: desktop.NewSelfExecDaemonSpawner(endpoint),
 		OnError: func(err error) {
 			log.Printf("xift ui: daemon supervisor: %v", err)
 		},
-	})
+	}
+	if runtime.GOOS == "windows" {
+		daemonConfig.ServiceOwnsEndpoint = func() (bool, error) {
+			status, err := service.QueryEndpointStatus(endpoint)
+			return status.Installed, err
+		}
+	}
+	daemonSupervisor := desktop.NewDaemonSupervisor(daemonConfig)
 
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
 		supervisor.ShowMain()
@@ -186,9 +195,10 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 	adapter := platform.NewAdapter()
 	host := desktop.NewMyGoWindowHost()
 	app := desktop.NewApp(desktop.AppConfig{
-		Host:   host,
-		Opener: adapter,
-		Dial:   desktop.NewIPCDialer(endpoint, "xift-ui"),
+		Host:            host,
+		Opener:          adapter,
+		Dial:            desktop.NewIPCDialer(endpoint, "xift-ui"),
+		ServiceEndpoint: endpoint,
 		// Idle reclamation is owned by the tray supervisor, which terminates this worker.
 		IdleDelay: 24 * time.Hour,
 		OnQueryChanged: func(text string) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -449,5 +450,36 @@ func TestWindowsPipeMutualAuthLocalSystemAndAllowedClient(t *testing.T) {
 	}
 	if err := verifyWindowsServerSID(userB, userA, nil); !errors.Is(err, ErrPeerIdentityMismatch) {
 		t.Fatalf("client verify(impostor userB) = %v, want ErrPeerIdentityMismatch", err)
+	}
+}
+
+func TestWindowsPipeConnectsToInstalledService(t *testing.T) {
+	endpoint := os.Getenv("XIFT_TEST_MFT_SERVICE_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("需要已安装的 Xift Windows 服务")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := Dial(ctx, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	getServicePID := registeredWindowsServicePID
+	t.Cleanup(func() { registeredWindowsServicePID = getServicePID })
+	registeredWindowsServicePID = func() (uint32, error) { return uint32(os.Getpid()), nil }
+	rejected, err := DialTransport(ctx, endpoint)
+	if rejected != nil {
+		_ = rejected.Close()
+	}
+	if !errors.Is(err, ErrPeerIdentityMismatch) {
+		t.Fatalf("管道实例 PID 未匹配时，期望拒绝身份认证，实际为 %v", err)
 	}
 }

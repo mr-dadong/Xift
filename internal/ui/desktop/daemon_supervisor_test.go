@@ -190,3 +190,34 @@ func TestDaemonRetryDelay(t *testing.T) {
 		}
 	}
 }
+
+func TestDaemonSupervisorWaitsForServiceRemovalBeforeSpawning(t *testing.T) {
+	var registered, connected atomic.Bool
+	registered.Store(true)
+	connected.Store(true)
+	var probesWithoutService atomic.Int32
+	proc := newFakeDaemonProcess(432)
+	sup := NewDaemonSupervisor(DaemonSupervisorConfig{
+		Probe: func(context.Context) error {
+			if connected.Load() {
+				return nil
+			}
+			probesWithoutService.Add(1)
+			return errors.New("服务已停止")
+		},
+		ServiceOwnsEndpoint: func() (bool, error) { return registered.Load(), nil },
+		Spawn:               func() (DaemonProcess, error) { return proc, nil },
+		RetryBase:           5 * time.Millisecond,
+	})
+	sup.Start(context.Background())
+	defer sup.Quit()
+	waitForCondition(t, time.Second, func() bool { return sup.Stats().Adopted })
+
+	connected.Store(false)
+	waitForCondition(t, time.Second, func() bool { return probesWithoutService.Load() >= 2 })
+	if sup.Stats().Spawned != 0 {
+		t.Fatal("服务注册仍存在时启动了普通 Daemon")
+	}
+	registered.Store(false)
+	waitForCondition(t, time.Second, func() bool { return sup.Stats().Spawned == 1 })
+}

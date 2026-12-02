@@ -24,17 +24,18 @@ type FileOpener interface {
 
 // AppConfig configures the dual-mode desktop search application.
 type AppConfig struct {
-	Host           WindowHost
-	Opener         FileOpener
-	Dial           DialFunc
-	Clock          Clock
-	Now            func() time.Time
-	IdleDelay      time.Duration
-	PageSize       uint16
-	PathSep        byte
-	OnQueryChanged func(text string)
-	OnHidden       func()
-	ServiceBridge  ServiceBridge
+	Host            WindowHost
+	Opener          FileOpener
+	Dial            DialFunc
+	Clock           Clock
+	Now             func() time.Time
+	IdleDelay       time.Duration
+	PageSize        uint16
+	PathSep         byte
+	OnQueryChanged  func(text string)
+	OnHidden        func()
+	ServiceBridge   ServiceBridge
+	ServiceEndpoint string
 }
 
 // App coordinates the single shared SearchController, Lifecycle state machine,
@@ -85,6 +86,7 @@ type App struct {
 	hotkeyRequester  SetHotkeyRequester
 	themeRequester   func(mode string)
 	serviceBridge    ServiceBridge
+	serviceBusy      bool
 	serviceFeedback  string
 	serviceFeedbackE bool
 
@@ -136,7 +138,7 @@ func NewApp(cfg AppConfig) *App {
 	}
 	svcBridge := cfg.ServiceBridge
 	if svcBridge == nil {
-		svcBridge = defaultServiceBridge()
+		svcBridge = defaultServiceBridge(cfg.ServiceEndpoint)
 	}
 	a := &App{
 		host:           cfg.Host,

@@ -47,7 +47,7 @@ func TestQueryStatusUnprivileged(t *testing.T) {
 
 func TestRunAsServiceInteractiveFallback(t *testing.T) {
 	called := false
-	err := RunAsService(context.Background(), func(ctx context.Context) error {
+	err := RunAsService(context.Background(), func(ctx context.Context, _ func()) error {
 		called = true
 		return nil
 	})

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"github.com/mr-dadong/Xift/internal/filter"
@@ -75,17 +76,20 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := daemonConfig(ctx, dataDir, endpoint, enableL2, enableWatch, enableFirst)
-	if err != nil {
-		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
-		return 1
-	}
-	cfg.AllowedClientSID = allowSID
-	// A failed root-name heal is reported, not fatal: the index still serves.
-	cfg.OnHealError = func(err error) {
-		fmt.Fprintf(stderr, "xift daemon: index root name heal: %v\n", err)
-	}
-	execFn := func(runCtx context.Context) error {
+	execFn := func(runCtx context.Context, ready func()) error {
+		cfg, err := daemonConfig(runCtx, dataDir, endpoint, enableL2, enableWatch, enableFirst)
+		if err != nil {
+			return err
+		}
+		cfg.AllowedClientSID = allowSID
+		cfg.AllowLocalShutdown = runtime.GOOS == "windows" && !runService && allowSID == ""
+		// 用 IPC 就绪回调通知 SCM，索引加载期间保持启动中。
+		if ready != nil {
+			cfg.OnReady = func(string) { ready() }
+		}
+		cfg.OnHealError = func(err error) {
+			fmt.Fprintf(stderr, "xift daemon: index root name heal: %v\n", err)
+		}
 		return runDaemon(runCtx, cfg)
 	}
 	if runService {
@@ -95,7 +99,7 @@ func RunMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := execFn(ctx); err != nil {
+	if err := execFn(ctx, nil); err != nil {
 		fmt.Fprintf(stderr, "xift daemon: %v\n", err)
 		return 1
 	}

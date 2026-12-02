@@ -15,7 +15,7 @@ func QueryStatus() (StatusInfo, error) {
 }
 
 // Install is Windows-only.
-func Install(_ InstallConfig) error {
+func Install(_ InstallConfig, _ func(context.Context, string) error) error {
 	return ErrUnsupported
 }
 
@@ -25,6 +25,10 @@ func Uninstall() error {
 }
 
 // RunAsService executes run directly on non-Windows platforms.
-func RunAsService(ctx context.Context, run func(context.Context) error) error {
-	return run(ctx)
+func RunAsService(ctx context.Context, run func(context.Context, func()) error) error {
+	return run(ctx, func() {})
+}
+
+func QueryEndpointStatus(_ string) (StatusInfo, error) {
+	return QueryStatus()
 }

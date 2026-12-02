@@ -7,6 +7,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/mr-dadong/Xift/internal/service"
 )
 
 var (
@@ -70,12 +72,37 @@ func namedPipeClientSID(pipe windows.Handle) (string, error) {
 	return processUserSID(pid)
 }
 
+var registeredWindowsServicePID = service.RunningProcessID
+
 func namedPipeServerSID(pipe windows.Handle) (string, error) {
 	pid, err := getNamedPipeServerPID(pipe)
 	if err != nil {
 		return "", fmt.Errorf("ipc: GetNamedPipeServerProcessId: %w", err)
 	}
-	return processUserSID(pid)
+	// 从已连接的管道读取所有者。普通用户可以查询这个句柄，无需访问系统进程的令牌。
+	sd, err := windows.GetSecurityInfo(pipe, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return "", fmt.Errorf("ipc: query pipe owner: %w", err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return "", fmt.Errorf("ipc: read pipe owner: %w", err)
+	}
+	if owner == nil {
+		return "", ErrPeerIdentityMismatch
+	}
+	if owner.String() != windowsLocalSystemSID {
+		return processUserSID(pid)
+	}
+	// 管道所有者和已连接实例的 PID 必须同时匹配 Xift 的系统服务。
+	servicePID, err := registeredWindowsServicePID()
+	if err != nil {
+		return "", fmt.Errorf("ipc: query Xift service process: %w", err)
+	}
+	if servicePID == 0 || pid != servicePID {
+		return "", ErrPeerIdentityMismatch
+	}
+	return windowsLocalSystemSID, nil
 }
 
 const windowsLocalSystemSID = "S-1-5-18"

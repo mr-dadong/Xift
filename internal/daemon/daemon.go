@@ -21,6 +21,8 @@ type Config struct {
 	// AllowedClientSID optionally authorizes one Windows user SID in addition
 	// to the daemon's own SID when running as the LocalSystem read-only service.
 	AllowedClientSID string
+	// AllowLocalShutdown 允许认证过的同用户客户端在模式切换时请求关停。
+	AllowLocalShutdown bool
 	// BlockCacheBytes caps the shared Tier 2 block cache; zero selects the
 	// 128 MB default.
 	BlockCacheBytes int64
@@ -45,6 +47,12 @@ type Config struct {
 // and serves viewport RPC queries until ctx is canceled. On cancellation it gracefully
 // closes all client connections, releases all sessions, and closes the index.
 func Run(ctx context.Context, cfg Config) error {
+	if cfg.AllowLocalShutdown {
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		cfg.ServerOptions.OnShutdown = cancel
+		ctx = runCtx
+	}
 	dataDir := cfg.DataDir
 	if dataDir == "" {
 		dataDir = storage.DefaultDataDir()

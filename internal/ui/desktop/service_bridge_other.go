@@ -6,7 +6,7 @@ import "github.com/mr-dadong/Xift/internal/service"
 
 type unsupportedServiceBridge struct{}
 
-func defaultServiceBridge() ServiceBridge {
+func defaultServiceBridge(_ string) ServiceBridge {
 	return unsupportedServiceBridge{}
 }
 

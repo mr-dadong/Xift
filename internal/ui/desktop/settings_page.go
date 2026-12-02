@@ -225,17 +225,34 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 	if a.settingsDir != "" {
 		dataDir = a.settingsDir
 	}
+	busy := a.serviceBusy
 	a.mu.Unlock()
 	renderSettingsField(c, "数据目录", orDash(dataDir), pal)
+	info := service.StatusInfo{State: service.StateUnsupported}
+	if a.serviceBridge != nil {
+		info = a.serviceBridge.Status()
+	}
 
 	state := "未连接"
 	switch {
+	case busy:
+		state = "切换中"
+	case info.State == service.StateStarting:
+		state = "启动中"
+	case snap.Disconnected || info.State == service.StateStopped:
+		state = "未连接"
 	case snap.IndexError != "":
 		state = "出错：" + snap.IndexError
 	case snap.Indexing:
 		state = "索引中"
 	case snap.IndexDone || snap.SessionID != 0:
 		state = "已完成"
+	}
+	switch {
+	case info.Installed:
+		state += " · MFT 模式"
+	case info.State == service.StateNotInstalled:
+		state += " · 普通模式"
 	}
 	renderSettingsField(c, "索引状态", state, pal)
 	if snap.IndexedNodes > 0 || snap.IndexDone {
@@ -258,81 +275,88 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 		renderSettingsField(c, "命中统计", formatCount(snap.Total)+" 条（可浏览 "+formatCount(uint64(snap.Retained))+" 条）", pal)
 	}
 
-	a.renderWindowsMFTServiceSection(c, dataDir, pal)
+	a.renderWindowsMFTServiceActions(c, dataDir, info, busy, pal)
 
 	ui.Text(c, "索引数据本身只读展示，不会在这里删除或修改用户文件。").
 		FontSize(11).TextColor(pal.textFaint).SingleLine()
 }
 
-// renderWindowsMFTServiceSection shows the optional Windows read-only MFT/USN
-// service status and one-click UAC install/uninstall button. Hidden on non-Windows.
-func (a *App) renderWindowsMFTServiceSection(c *ui.Context, dataDir string, pal palette) {
-	if a.serviceBridge == nil {
+// renderWindowsMFTServiceActions 管理当前索引后端的模式，连接结果由上方状态显示。
+func (a *App) renderWindowsMFTServiceActions(c *ui.Context, dataDir string, info service.StatusInfo, busy bool, pal palette) {
+	if info.State == service.StateUnsupported {
 		return
 	}
-	info := a.serviceBridge.Status()
-	if info.State == service.StateUnsupported {
+	if info.State == service.StateUnknown {
+		ui.Text(c, "无法读取 Windows 索引模式").FontSize(11).TextColor(pal.warnText).SingleLine()
 		return
 	}
 
 	ui.Divider(c)
-	statusText := "未启用（当前使用普通权限目录扫描）"
-	switch info.State {
-	case service.StateRunning:
-		statusText = "运行中（直读 NTFS MFT + USN Journal）"
-	case service.StateStopped:
-		statusText = "已安装（未运行）"
+	if busy {
+		ui.Text(c, "正在切换索引模式…").FontSize(11).TextColor(pal.okText).SingleLine()
+		return
 	}
-	renderSettingsField(c, "极速 MFT 服务", statusText, pal)
-
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		if !info.Installed || !info.Running {
-			btnLabel := "启用极速 MFT 服务"
+		if info.State == service.StateNotInstalled || info.State == service.StateStopped {
+			label := "启用极速 MFT 服务"
 			if info.Installed {
-				btnLabel = "启动 MFT 服务"
+				label = "启动 MFT 服务"
 			}
-			if styledButton(c, btnLabel, pal).Clicked() {
-				sid, err := a.serviceBridge.CurrentUserSID()
-				if err == nil {
-					err = a.serviceBridge.InstallElevated(dataDir, sid)
-				}
-				a.mu.Lock()
-				if err != nil {
-					a.serviceFeedback = err.Error()
-					a.serviceFeedbackE = true
-				} else {
-					a.serviceFeedback = "已请求启动只读 MFT 服务（需一次 UAC 授权），就绪后自动生效。"
-					a.serviceFeedbackE = false
-				}
-				a.mu.Unlock()
+			if styledButton(c, label, pal).Clicked() {
+				a.changeIndexMode(func() error {
+					sid, err := a.serviceBridge.CurrentUserSID()
+					if err != nil {
+						return err
+					}
+					return a.serviceBridge.InstallElevated(dataDir, sid)
+				})
 			}
 		}
-		if info.Installed {
-			if styledButton(c, "卸载 MFT 服务", pal).Clicked() {
-				err := a.serviceBridge.UninstallElevated()
-				a.mu.Lock()
-				if err != nil {
-					a.serviceFeedback = err.Error()
-					a.serviceFeedbackE = true
-				} else {
-					a.serviceFeedback = "已请求卸载 MFT 服务，完成后将自动回退普通模式。"
-					a.serviceFeedbackE = false
-				}
-				a.mu.Unlock()
-			}
+		if info.Installed && info.State != service.StateStarting && styledButton(c, "卸载 MFT 服务", pal).Clicked() {
+			a.changeIndexMode(a.serviceBridge.UninstallElevated)
 		}
 	})
-
 	a.mu.Lock()
-	fb, fbErr := a.serviceFeedback, a.serviceFeedbackE
+	feedback, failed := a.serviceFeedback, a.serviceFeedbackE
 	a.mu.Unlock()
-	if fb != "" {
-		fg := pal.okText
-		if fbErr {
-			fg = pal.errorText
+	if feedback != "" {
+		color := pal.okText
+		if failed {
+			color = pal.warnText
 		}
-		ui.Text(c, fb).FontSize(11).TextColor(fg)
+		ui.Text(c, feedback).FontSize(11).TextColor(color).SingleLine()
 	}
+}
+
+// changeIndexMode 在后台等待 UAC 和管理命令，避免阻塞窗口。
+func (a *App) changeIndexMode(change func() error) {
+	a.mu.Lock()
+	if a.serviceBusy {
+		a.mu.Unlock()
+		return
+	}
+	a.serviceBusy = true
+	a.mu.Unlock()
+
+	go func() {
+		err := change()
+		if err == nil {
+			a.search.Disconnect()
+			a.search.RefreshIndexStatus()
+		}
+		a.mu.Lock()
+		a.serviceBusy = false
+		a.serviceFeedbackE = err != nil
+		if err != nil {
+			a.serviceFeedback = err.Error()
+		} else {
+			a.serviceFeedback = "已切换索引模式"
+		}
+		a.mu.Unlock()
+		if a.host != nil {
+			a.host.Invalidate()
+		}
+	}()
 }
 
 // renderSettingsAboutSection draws the build identity.

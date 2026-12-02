@@ -230,3 +230,7 @@ func dialTransportWithOptions(ctx context.Context, opts DialOptions) (net.Conn, 
 	}
 	return uc, nil
 }
+
+func StopWindowsDaemon(_ context.Context, _ string) error {
+	return errors.ErrUnsupported
+}
