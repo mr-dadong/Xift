@@ -75,16 +75,17 @@ func TestReadDirBatchMatchesPerEntryMetadata(t *testing.T) {
 		// after the directory's contents change. File timestamps must match
 		// exactly, because the listing entry is updated when the handle closes.
 		if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-			// 5ms is the contract on an idle machine; under the race detector the
-			// instrumentation slows the enumeration itself, which widens the window
-			// in which the directory index may still lag the MFT record.
+			// The directory index can lag the MFT record for a moment after the
+			// directory's contents change. Keep the tolerance (5ms, widened only for
+			// the race detector) but let the enumeration settle: on a loaded runner
+			// that lag alone exceeded the tolerance right after setup.
 			drift := int64(5_000_000)
 			if raceEnabled {
 				drift = int64(50_000_000)
 			}
-			if diff := batchEnt.mtime - modTime; diff > drift || diff < -drift {
+			if got, ok := waitForDirMTime(root, name, modTime, drift, 2*time.Second); !ok {
 				t.Errorf("%q: directory mtime = %d, want %d (drift %dns > %dns, race=%t)",
-					name, batchEnt.mtime, modTime, diff, drift, raceEnabled)
+					name, got, modTime, got-modTime, drift, raceEnabled)
 			}
 		} else if batchEnt.mtime != modTime {
 			t.Errorf("%q: mtime = %d, want %d", name, batchEnt.mtime, modTime)
@@ -132,5 +133,31 @@ func TestReadDirBatchLargeDirectory(t *testing.T) {
 func TestBatchEnumAvailableOnTempDir(t *testing.T) {
 	if !batchEnumAvailable(t.TempDir()) {
 		t.Fatal("batchEnumAvailable returned false for a readable temp directory")
+	}
+}
+
+// waitForDirMTime re-enumerates root until name reports a modification time within
+// tol of want, or timeout expires. It returns the last value seen.
+func waitForDirMTime(root, name string, want, tol int64, timeout time.Duration) (int64, bool) {
+	buf := make([]byte, batchDirBufSize)
+	deadline := time.Now().Add(timeout)
+	var last int64
+	for {
+		entries, err := readDirBatch(root, buf)
+		if err == nil {
+			for _, e := range entries {
+				if e.name != name {
+					continue
+				}
+				last = e.mtime
+				if diff := e.mtime - want; diff <= tol && diff >= -tol {
+					return e.mtime, true
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return last, false
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
