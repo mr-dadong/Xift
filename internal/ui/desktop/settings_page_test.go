@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -703,5 +704,21 @@ func TestSettingsCloseButtonClosesModalWithoutHidingWindow(t *testing.T) {
 	}
 	if app.ActiveMode() != ModeMain {
 		t.Errorf("window mode after closing = %v, want ModeMain", app.ActiveMode())
+	}
+}
+
+// TestFormatVolumeScansMFTTier pins the display of the new `mft` tier: the
+// settings page prints the mode verbatim, so a new tier needs no mapping but
+// must not be swallowed or relabelled.
+func TestFormatVolumeScansMFTTier(t *testing.T) {
+	got := formatVolumeScans([]ipc.VolumeScanStatus{
+		{Root: `C:\`, Mode: "journal"},
+		{Root: `D:\`, Mode: "mft", Reason: "journal_inactive"},
+		{Root: `E:\`, Mode: "batch", Reason: "no_privilege"},
+	})
+	for _, want := range []string{"C: journal", "D: mft (journal_inactive)", "E: batch (no_privilege)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("formatVolumeScans = %q, missing %q", got, want)
+		}
 	}
 }

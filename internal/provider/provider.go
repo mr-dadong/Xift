@@ -76,6 +76,12 @@ const (
 	ScanModeBatch ScanMode = "batch"
 	// ScanModeBasic falls back to per-entry metadata queries.
 	ScanModeBasic ScanMode = "basic"
+	// ScanModeMFT reads the raw $MFT once with a read-only volume handle. It is
+	// chosen when the volume is an NTFS drive root that can be opened read-only
+	// and whose raw $MFT validates, but whose USN journal is not active. Real-time
+	// watching for such a volume uses directory change notifications, and a
+	// restart cannot resume from a journal cursor.
+	ScanModeMFT ScanMode = "mft"
 )
 
 // VolumeInfo describes a locally indexable filesystem volume or root directory.
@@ -105,7 +111,7 @@ type VolumeInfo struct {
 // so the name-based hint never decides a real scan.
 func (v VolumeInfo) EffectiveScanMode() ScanMode {
 	switch v.ScanMode {
-	case ScanModeJournal, ScanModeBatch, ScanModeBasic:
+	case ScanModeJournal, ScanModeMFT, ScanModeBatch, ScanModeBasic:
 		return v.ScanMode
 	}
 	if v.SupportsJournal && strings.EqualFold(v.FSType, "NTFS") {
@@ -211,7 +217,16 @@ type Options struct {
 	IncludeRemoteMounts bool
 	// DisableLowPriority skips lowering OS thread/IO priority (primarily for testing).
 	DisableLowPriority bool
+	// MFTBufferBudget caps the bytes buffered for in-memory file evaluation by
+	// the single-pass raw MFT scan. Zero selects the default (256 MiB). When the
+	// budget is crossed the scan stops buffering and re-reads $MFT from the
+	// breakpoint, so peak usage stays bounded regardless of volume size.
+	MFTBufferBudget int64
 }
+
+// DefaultMFTBufferBudget is the file-buffer budget the single-pass raw MFT scan
+// applies when Options.MFTBufferBudget is zero.
+const DefaultMFTBufferBudget int64 = 256 << 20
 
 // FSProvider is the unified cross-platform read-only filesystem collection contract (V2.1 Section 6.1).
 // All implementations MUST remain strictly read-only with respect to user disks and files.
@@ -245,6 +260,14 @@ type FSProvider interface {
 // carried across a restart is a fresh in-process sequence number, not a position.
 type CursorCatchUpReporter interface {
 	CursorCatchUp(vol VolumeInfo) bool
+}
+
+// ScanOutcomeReporter is implemented by providers that can say which collection
+// path a volume's last FullScan actually took. The path can differ from the
+// probed tier when the fast path fell back, so callers read it after the scan
+// and publish mode/reason in status.
+type ScanOutcomeReporter interface {
+	ScanOutcome(vol VolumeInfo) (ScanMode, string)
 }
 
 // CursorCatchUp asks p whether vol can resume from a persisted cursor. Providers

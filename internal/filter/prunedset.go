@@ -321,10 +321,23 @@ func (s *PrunedDirSet) ReplaceVolume(volID uint16, src *PrunedDirSet) {
 
 	s.mu.Lock()
 	s.clearVolumeLocked(volID)
+	// Reserve capacity for the whole batch up front. Inserting one key at a time
+	// would double-and-rehash the table several times on a large volume (the
+	// reference machine spent ~0.5s of a 8s scan here); one resize before the
+	// batch removes every intermediate rehash.
+	s.reserveLocked(s.count + len(incoming))
 	for i := range incoming {
 		s.setLocked(volID, incoming[i].dirKey, incoming[i].flags, false)
 	}
 	s.mu.Unlock()
+}
+
+// reserveLocked grows the table so n entries fit under the load factor. It only
+// ever grows, so a small batch never shrinks an already-large table.
+func (s *PrunedDirSet) reserveLocked(n int) {
+	for (n)*prunedLoadDen >= len(s.slots)*prunedLoadNum {
+		s.growLocked()
+	}
 }
 
 // ForEach iterates all occupied entries under a read lock until fn returns false.

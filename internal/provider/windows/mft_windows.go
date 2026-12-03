@@ -135,7 +135,103 @@ func resolveNTFSRootFRN(driveLetter string, hint uint64) uint64 {
 	return defaultNTFSRootFRN
 }
 
+// scanNTFSMFT is the MFT-backed full scan. It first tries the single-pass raw
+// $MFT reader (one read of the volume, in-memory skeleton pruning); when that
+// path is structurally unavailable or fails mid-read it falls back to the
+// preserved two-pass FSCTL_ENUM_USN_DATA implementation. A context cancellation
+// or a writer error is returned as-is, because a fallback retry would repeat
+// the caller's own failure.
 func (p *Provider) scanNTFSMFT(
+	ctx context.Context,
+	vol provider.VolumeInfo,
+	driveLetter string,
+	writer provider.SegmentWriter,
+) (uint64, error) {
+	mode := vol.EffectiveScanMode()
+	_, err := p.scanNTFSRawMFT(ctx, vol, driveLetter, writer)
+	if err == nil {
+		p.recordOutcome(vol.VolID, mode, "")
+		return 0, nil
+	}
+	if ctx.Err() != nil || !rawMFTFallbackEligible(err) {
+		return 0, err
+	}
+	reason := "mft_raw_invalid"
+	var ioErr errRawMFTIO
+	if errors.As(err, &ioErr) {
+		reason = "mft_raw_io"
+	}
+	// An `mft` tier volume has no journal to enumerate, so its fallback rung is
+	// the top-down directory scan (taken by FullScan). The journal tier falls
+	// back to the preserved two-pass enumeration here.
+	if mode == provider.ScanModeMFT {
+		p.recordOutcome(vol.VolID, provider.ScanModeBatch, reason)
+		return 0, err
+	}
+	cursor, ferr := p.scanNTFSMFTTwoPass(ctx, vol, driveLetter, writer)
+	if ferr == nil {
+		p.recordOutcome(vol.VolID, provider.ScanModeJournal, reason)
+	}
+	return cursor, ferr
+}
+
+// scanNTFSRawMFT attempts the single-pass raw reader and returns its stats.
+func (p *Provider) scanNTFSRawMFT(
+	ctx context.Context,
+	vol provider.VolumeInfo,
+	driveLetter string,
+	writer provider.SegmentWriter,
+) (rawMFTStats, error) {
+	handle, err := openVolumeReadOnly(driveLetter, false)
+	if err != nil {
+		return rawMFTStats{}, err
+	}
+	defer windows.CloseHandle(handle)
+
+	rootFRN := resolveNTFSRootFRN(driveLetter, vol.RootKey)
+	ci := p.pruner.Rules().CaseInsensitive()
+	volRoot := driveLetter + `:\`
+
+	return p.scanVolumeRawMFT(ctx, handleReader{h: handle}, rawMFTScanOptions{
+		VolID:    vol.VolID,
+		RootFRN:  rootFRN,
+		RootName: driveLetter + ":",
+		Rules:    p.pruner.Rules(),
+		Writer:   writer,
+		Budget:   p.opts.MFTBufferBudget,
+		Loader: func(_ uint64, relPath string) (*filter.IgnoreMatcher, *filter.IgnoreMatcher) {
+			diskDir := volRoot
+			if relPath != "" {
+				diskDir = filepath.Join(volRoot, filepath.FromSlash(relPath))
+			}
+			var xiftM, gitM *filter.IgnoreMatcher
+			if m, err := filter.LoadIgnoreFile(filepath.Join(diskDir, ".xiftignore"), relPath, filter.IgnoreKindXift, ci); err == nil {
+				xiftM = m
+			}
+			if m, err := filter.LoadIgnoreFile(filepath.Join(diskDir, ".gitignore"), relPath, filter.IgnoreKindGit, ci); err == nil {
+				gitM = m
+			}
+			return xiftM, gitM
+		},
+	})
+}
+
+// rawMFTFallbackEligible reports whether err allows retrying with another path.
+// Only structural/IO problems that occurred before the first write qualify: a
+// retry after a write would duplicate nodes.
+func rawMFTFallbackEligible(err error) bool {
+	var midWrite errRawMFTMidWrite
+	if errors.As(err, &midWrite) {
+		return false
+	}
+	var inv errRawMFTInvalid
+	var ioErr errRawMFTIO
+	return errors.As(err, &inv) || errors.As(err, &ioErr)
+}
+
+// scanNTFSMFTTwoPass is the preserved two-pass FSCTL_ENUM_USN_DATA scan, kept as
+// the first fallback rung of the chain.
+func (p *Provider) scanNTFSMFTTwoPass(
 	ctx context.Context,
 	vol provider.VolumeInfo,
 	driveLetter string,
