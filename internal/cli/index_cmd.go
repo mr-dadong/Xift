@@ -20,11 +20,21 @@ import (
 
 // IndexStats is the structured summary returned by `xift index --json`.
 type IndexStats struct {
-	DataDir      string  `json:"data_dir"`
-	IndexedNodes uint64  `json:"indexed_nodes"`
-	Volumes      int     `json:"volumes"`
-	Workers      int     `json:"workers"`
-	DurationMs   float64 `json:"duration_ms"`
+	DataDir      string                  `json:"data_dir"`
+	IndexedNodes uint64                  `json:"indexed_nodes"`
+	Volumes      int                     `json:"volumes"`
+	Workers      int                     `json:"workers"`
+	DurationMs   float64                 `json:"duration_ms"`
+	VolumeScans  []VolumeScanSummaryLine `json:"volume_scans,omitempty"`
+}
+
+// VolumeScanSummaryLine reports, per volume, which collection path the scan
+// actually took and why. It is an additive optional field, so older clients keep
+// parsing the output.
+type VolumeScanSummaryLine struct {
+	Root   string `json:"root"`
+	Mode   string `json:"mode"`
+	Reason string `json:"reason,omitempty"`
 }
 
 func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -80,6 +90,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	targets := fsFlags.Args()
 	var totalNodes uint64
 	volumes := 0
+	var extraScanLines []VolumeScanSummaryLine
 
 	if len(targets) > 0 {
 		for idx, rawTarget := range targets {
@@ -114,6 +125,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			return 1
 		}
 		roots := make(map[uint16]string, len(vols))
+		scanLines := make([]VolumeScanSummaryLine, 0, len(vols))
 		for _, vol := range vols {
 			roots[vol.VolID] = vol.RootPath
 		}
@@ -140,7 +152,9 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			}
 			totalNodes += uint64(meta.NodeCount)
 			volumes++
+			scanLines = append(scanLines, volumeScanLineAfter(prov, vol))
 		}
+		extraScanLines = scanLines
 	}
 
 	dur := time.Since(start)
@@ -150,6 +164,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Volumes:      volumes,
 		Workers:      provider.ResolveWorkers(workers),
 		DurationMs:   float64(dur.Microseconds()) / 1000.0,
+		VolumeScans:  extraScanLines,
 	}
 
 	if asJSON {
@@ -331,4 +346,17 @@ func installSelfDataDirRulesForCLI(rules *filter.RuleEngine, dataDir string, vol
 		}
 	}
 	return nil
+}
+
+// volumeScanLineAfter reports the collection path a volume's scan actually took
+// when the provider can say. Providers without ScanOutcome keep the probed mode.
+func volumeScanLineAfter(prov provider.FSProvider, vol provider.VolumeInfo) VolumeScanSummaryLine {
+	line := VolumeScanSummaryLine{Root: vol.RootPath, Mode: string(vol.EffectiveScanMode()), Reason: vol.ScanReason}
+	if reporter, ok := prov.(provider.ScanOutcomeReporter); ok {
+		if mode, reason := reporter.ScanOutcome(vol); mode != "" {
+			line.Mode = string(mode)
+			line.Reason = reason
+		}
+	}
+	return line
 }

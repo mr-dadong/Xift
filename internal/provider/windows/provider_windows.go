@@ -5,11 +5,9 @@ package windows
 import (
 	"context"
 	"errors"
-	"math"
 	"strings"
 	"sync"
 	"unicode/utf16"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -23,8 +21,11 @@ type Provider struct {
 	pruner *filter.Pruner
 	opts   provider.Options
 
-	cacheMu      sync.Mutex
-	pathCaches   map[uint16]*pathKeyCache
+	cacheMu    sync.Mutex
+	pathCaches map[uint16]*pathKeyCache
+
+	outcomeMu    sync.Mutex
+	outcomes     map[uint16]scanOutcome
 	onWatchArmed func() // optional internal test hook invoked once OS watch IRP is armed
 }
 
@@ -162,16 +163,24 @@ func probeVolumeCaps(rootPath, fsType string) (provider.ScanMode, string) {
 	reason := ""
 	if letter, isDrive := extractDriveLetterRoot(rootPath); isDrive {
 		if h, err := openVolumeReadOnly(letter, false); err == nil {
-			if _, qErr := queryUSNJournal(h, false); qErr == nil {
-				if probeJournalEnum(h) {
-					windows.CloseHandle(h)
-					return provider.ScanModeJournal, ""
-				}
-				reason = "enum_unsupported"
-			} else {
+			_, qErr := queryUSNJournal(h, false)
+			// The raw $MFT probe decides whether the MFT-backed path is usable.
+			// When the journal is active it is still the faster tier; when it is
+			// not, a usable raw $MFT makes the volume an `mft` tier volume.
+			rawOK := probeRawMFT(h)
+			windows.CloseHandle(h)
+			switch {
+			case qErr == nil:
+				// An active journal keeps the journal tier: it is the only tier
+				// whose cursors survive a restart.
+				return provider.ScanModeJournal, ""
+			case rawOK:
+				return provider.ScanModeMFT, "journal_inactive"
+			default:
+				// No journal and an unreadable raw $MFT: recording the reason
+				// lets the caller explain why the volume dropped to batch.
 				reason = "journal_inactive"
 			}
-			windows.CloseHandle(h)
 		} else if errors.Is(err, provider.ErrPermissionDenied) {
 			reason = "no_privilege"
 		} else {
@@ -190,32 +199,40 @@ func probeVolumeCaps(rootPath, fsType string) (provider.ScanMode, string) {
 	return provider.ScanModeBasic, reason
 }
 
-// probeJournalEnum verifies FSCTL_ENUM_USN_DATA works on an open volume handle
-// by requesting a single small batch. An empty volume is still a success.
-func probeJournalEnum(h windows.Handle) bool {
-	in := mftEnumDataV0{StartFileReferenceNumber: 0, LowUsn: 0, HighUsn: math.MaxInt64}
-	buf := make([]byte, 4096)
-	var returned uint32
-	err := windows.DeviceIoControl(
-		h,
-		fsctlEnumUsnData,
-		(*byte)(unsafe.Pointer(&in)),
-		uint32(unsafe.Sizeof(in)),
-		&buf[0],
-		uint32(len(buf)),
-		&returned,
-		nil,
-	)
-	if err == nil {
-		return returned > 8
+// probeRawMFT verifies the volume's raw $MFT can be opened and its boot sector
+// parsed. It stays strictly read-only: one 512-byte read through the existing
+// GENERIC_READ handle. A full record-0 validation happens in the scan itself,
+// where a failure is still recoverable through the fallback chain.
+func probeRawMFT(h windows.Handle) bool {
+	boot := make([]byte, 512)
+	if _, err := windows.Seek(h, 0, 0); err != nil {
+		return false
 	}
-	// An empty volume reports EOF; the primitive itself is still supported.
-	return errors.Is(err, windows.ERROR_HANDLE_EOF)
+	var n uint32
+	if err := windows.ReadFile(h, boot, &n, nil); err != nil || n < 512 {
+		return false
+	}
+	if _, err := parseNTFSBoot(boot); err != nil {
+		return false
+	}
+	return true
+}
+
+// isAccessFallback reports whether err means this process may not use the
+// privileged path, so the top-down directory scanner should take over.
+func isAccessFallback(err error) bool {
+	if errors.Is(err, provider.ErrPermissionDenied) {
+		return true
+	}
+	var inv errRawMFTInvalid
+	var ioErr errRawMFTIO
+	return errors.As(err, &inv) || errors.As(err, &ioErr)
 }
 
 // FullScan performs a read-only full scan of vol.
-// For NTFS drive roots, it attempts two-pass MFT enumeration first and falls back smoothly to
-// read-only top-down directory scanning when running without Administrator privileges.
+// For NTFS drive roots it scans the raw $MFT once through the MFT path and falls
+// back smoothly to read-only top-down directory scanning when running without
+// Administrator privileges or when the MFT path is unusable.
 func (p *Provider) FullScan(ctx context.Context, vol provider.VolumeInfo, writer provider.SegmentWriter) (uint64, error) {
 	if vol.RootPath == "" || writer == nil {
 		return 0, provider.ErrInvalidVolume
@@ -225,15 +242,17 @@ func (p *Provider) FullScan(ctx context.Context, vol provider.VolumeInfo, writer
 		defer restore()
 	}
 
-	if letter, isDrive := extractDriveLetterRoot(vol.RootPath); isDrive && vol.EffectiveScanMode() == provider.ScanModeJournal {
-		cursor, err := p.scanNTFSMFT(ctx, vol, letter, writer)
-		if err == nil {
-			return cursor, nil
+	if mode := vol.EffectiveScanMode(); mode == provider.ScanModeJournal || mode == provider.ScanModeMFT {
+		if letter, isDrive := extractDriveLetterRoot(vol.RootPath); isDrive {
+			cursor, err := p.scanNTFSMFT(ctx, vol, letter, writer)
+			if err == nil {
+				return cursor, nil
+			}
+			if ctx.Err() != nil || !isAccessFallback(err) {
+				return 0, err
+			}
+			// Unprivileged or an unusable MFT path: fall back to top-down traversal.
 		}
-		if !errors.Is(err, provider.ErrPermissionDenied) {
-			return 0, err
-		}
-		// Unprivileged process: fall back smoothly to read-only top-down traversal.
 	}
 
 	scanPath := vol.RootPath
