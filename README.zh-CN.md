@@ -500,6 +500,9 @@ xift --daemon ext:go --limit 50                      # 通过 IPC 查询运行�
 ```bash
 git clone https://github.com/mr-dadong/Xift.git && cd Xift
 
+# 启用提交身份白名单钩子（用旧式 noreply 或无关邮箱会被拒绝）
+git config core.hooksPath .githooks
+
 # 针对当前主机构建：Windows 产物为 GUI 子系统（见下方说明）
 make dist
 make check-subsystem   # 若 dist/xift.exe 退回控制台子系统则失败
