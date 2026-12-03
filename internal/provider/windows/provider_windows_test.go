@@ -287,12 +287,15 @@ func TestEnumerateVolumesAssignsScanMode(t *testing.T) {
 	}
 	for _, v := range vols {
 		switch v.ScanMode {
-		case provider.ScanModeJournal, provider.ScanModeBatch, provider.ScanModeBasic:
+		case provider.ScanModeJournal, provider.ScanModeMFT, provider.ScanModeBatch, provider.ScanModeBasic:
 		default:
 			t.Fatalf("volume %s has unexpected ScanMode %q", v.RootPath, v.ScanMode)
 		}
 		if v.ScanMode == provider.ScanModeJournal && v.ScanReason != "" {
 			t.Fatalf("volume %s is journal-capable but carries reason %q", v.RootPath, v.ScanReason)
+		}
+		if v.ScanMode == provider.ScanModeMFT && v.ScanReason != "journal_inactive" {
+			t.Fatalf("volume %s took the mft tier with reason %q, want journal_inactive", v.RootPath, v.ScanReason)
 		}
 		if v.ScanMode != provider.ScanModeJournal && v.ScanReason == "" {
 			t.Fatalf("volume %s downgraded to %q without a reason", v.RootPath, v.ScanMode)

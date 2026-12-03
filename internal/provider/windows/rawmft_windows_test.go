@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"sync"
 	"testing"
@@ -118,9 +119,19 @@ func (d *rawVsUSNDelta) report(t *testing.T, label string) {
 	t.Logf("difference ratio %.4f%% (within the 0.5%% budget)", ratio*100)
 }
 
-// TestRawMFTParityWithUSN is the elevated real-volume comparison. Run it with
-// administrator rights on the reference machine; it skips otherwise.
+// TestRawMFTParityWithUSN is the elevated real-volume comparison. It scans a
+// whole system volume twice, so it never runs implicitly: it needs both
+// administrator rights and an explicit opt-in. CI runners happen to be elevated,
+// so elevation alone is not enough to start a ~10 minute full-volume scan inside
+// the normal suite.
+//
+// Enable it on the reference machine with:
+//
+//	XIFT_RAWMFT_PARITY=1 go test ./internal/provider/windows -run TestRawMFTParityWithUSN -v
 func TestRawMFTParityWithUSN(t *testing.T) {
+	if os.Getenv("XIFT_RAWMFT_PARITY") == "" {
+		t.Skip("set XIFT_RAWMFT_PARITY=1 on the reference machine to run the full-volume comparison")
+	}
 	if !testProcessElevated() {
 		t.Skip("requires an elevated process to open a read-only volume handle")
 	}
