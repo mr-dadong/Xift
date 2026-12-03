@@ -510,6 +510,9 @@ xift --daemon ext:go --limit 50                      # query the running daemon 
 ```bash
 git clone https://github.com/mr-dadong/Xift.git && cd Xift
 
+# Enable the commit-identity allowlist hook (legacy noreply / unrelated addresses are rejected)
+git config core.hooksPath .githooks
+
 # Build for the host: Windows artifacts are GUI-subsystem (see the note below)
 make dist
 make check-subsystem   # fails if dist/xift.exe drifted back to console subsystem
