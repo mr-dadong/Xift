@@ -317,6 +317,9 @@ func (f *firstScan) run(ctx context.Context) {
 			f.drainVolume(queues[i], results[i])
 			continue
 		}
+		// The scan may have taken a different path than the probe predicted
+		// (raw $MFT first, then a fallback). Publish what actually ran.
+		f.recordScanOutcome(vol)
 		if res.err != nil {
 			sw.Abort()
 			f.setLastError(res.err)
@@ -343,6 +346,29 @@ func (f *firstScan) run(ctx context.Context) {
 	}
 	f.done.Store(true)
 	f.scanning.Store(false)
+}
+
+// recordScanOutcome updates the published mode/reason for vol after its scan
+// when the provider can report the path it actually took. Providers that do not
+// implement provider.ScanOutcomeReporter are left untouched.
+func (f *firstScan) recordScanOutcome(vol provider.VolumeInfo) {
+	reporter, ok := f.cfg.Provider.(provider.ScanOutcomeReporter)
+	if !ok {
+		return
+	}
+	mode, reason := reporter.ScanOutcome(vol)
+	if mode == "" {
+		return
+	}
+	f.mu.Lock()
+	for i := range f.volumes {
+		if f.volumes[i].Root == vol.RootPath {
+			f.volumes[i].Mode = string(mode)
+			f.volumes[i].Reason = reason
+			break
+		}
+	}
+	f.mu.Unlock()
 }
 
 // writeVolume drains one volume's chunked queue into its dense writer until
