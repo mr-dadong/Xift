@@ -307,3 +307,49 @@ func TestDaemonWatchUnsupportedPlatform(t *testing.T) {
 		t.Fatalf("l2 on unsupported platform err = %v, want ErrUnsupportedOS", err)
 	}
 }
+
+// TestRunDefault verifies RunDefault wires pruning/volumes/watch/first-scan
+// and forwards OnHealError into runDaemon.
+func TestRunDefault(t *testing.T) {
+	oldRun, oldProvider := runDaemon, newProvider
+	t.Cleanup(func() { runDaemon, newProvider = oldRun, oldProvider })
+
+	var got Config
+	runDaemon = func(_ context.Context, cfg Config) error {
+		got = cfg
+		return nil
+	}
+	vols := []provider.VolumeInfo{{VolID: 1, RootPath: t.TempDir()}}
+	newProvider = func(*filter.Pruner) (provider.FSProvider, error) {
+		return fakeVolProvider{vols: vols}, nil
+	}
+
+	healCalled := false
+	dataDir := t.TempDir()
+	err := RunDefault(context.Background(), DefaultOptions{
+		DataDir:         dataDir,
+		Endpoint:        "pipe://inproc",
+		EnableWatch:     true,
+		EnableFirstScan: true,
+		OnHealError:     func(error) { healCalled = true },
+	})
+	if err != nil {
+		t.Fatalf("RunDefault: %v", err)
+	}
+	if got.DataDir != dataDir || got.Endpoint != "pipe://inproc" {
+		t.Fatalf("cfg = %+v, want dataDir %q and endpoint pipe://inproc", got, dataDir)
+	}
+	if got.Watch == nil || !got.Watch.Enabled || got.FirstScan == nil || !got.FirstScan.Enabled {
+		t.Fatalf("cfg = %+v, want watch and first-scan enabled", got)
+	}
+	if got.L2 != nil {
+		t.Fatalf("cfg.L2 = %+v, want nil when EnableL2 is false", got.L2)
+	}
+	if got.OnHealError == nil {
+		t.Fatal("OnHealError was not forwarded")
+	}
+	got.OnHealError(errors.New("test"))
+	if !healCalled {
+		t.Fatal("forwarded OnHealError did not invoke callback")
+	}
+}

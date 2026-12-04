@@ -10,11 +10,14 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/mr-dadong/Xift/internal/daemon"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/desktop"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
@@ -87,7 +90,49 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 	mygo.App.OnWindowAllClosed(func() {})
 
 	adapter := platform.NewAdapter()
-	supervisor := desktop.NewTraySupervisor(desktop.TraySupervisorConfig{
+	dataDir := storage.DefaultDataDir()
+	daemonProbe := desktop.NewIPCDaemonProbe(endpoint)
+	daemonSupervisor := desktop.NewDaemonSupervisor(desktop.DaemonSupervisorConfig{
+		Probe: daemonProbe,
+		Spawn: desktop.NewInProcessDaemonSpawner(func(ctx context.Context) error {
+			return daemon.RunDefault(ctx, daemon.DefaultOptions{
+				DataDir:         dataDir,
+				Endpoint:        endpoint,
+				EnableWatch:     true,
+				EnableFirstScan: true,
+				OnHealError: func(err error) {
+					log.Printf("xift ui: daemon index root name heal: %v", err)
+				},
+			})
+		}),
+		OnError: func(err error) {
+			log.Printf("xift ui: daemon supervisor: %v", err)
+		},
+	})
+
+	var fastBuildBusy atomic.Bool
+	var supervisor *desktop.TraySupervisor
+	runFastIndexFlow := func() {
+		if !fastBuildBusy.CompareAndSwap(false, true) {
+			return
+		}
+		defer fastBuildBusy.Store(false)
+
+		supervisor.SetFastIndexState(true, "")
+		// Release the data directory lock cleanly before the one-shot elevated
+		// `xift index --rebuild` process writes the new MFT index.
+		daemonSupervisor.Pause()
+		err := desktop.RunElevatedIndex(dataDir)
+		if err != nil {
+			log.Printf("xift ui: elevated fast index: %v (falling back to normal mode)", err)
+			supervisor.SetFastIndexState(false, err.Error())
+		} else {
+			supervisor.SetFastIndexState(false, "")
+		}
+		daemonSupervisor.Start(context.Background())
+	}
+
+	supervisor = desktop.NewTraySupervisor(desktop.TraySupervisorConfig{
 		IdleDelay: idleReclaim,
 		Spawner:   desktop.NewSelfExecWorkerSpawner(endpoint),
 		OnError: func(err error) {
@@ -96,17 +141,18 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 		// The settings page lives in the worker; the host owns the OS binding.
 		HotkeyBinder: desktop.NewAdapterHotkeyBinder(adapter),
 		HotkeyStore:  desktop.NewFileSettingsStore(),
-		SettingsDir:  storage.DefaultDataDir(),
+		SettingsDir:  dataDir,
 		ThemeSink: func(mode string) {
 			mygo.Theme.SetSource(themeSourceForMode(mode))
 		},
-	})
-	daemonSupervisor := desktop.NewDaemonSupervisor(desktop.DaemonSupervisorConfig{
-		Probe: desktop.NewIPCDaemonProbe(endpoint),
-		Spawn: desktop.NewSelfExecDaemonSpawner(endpoint),
-		OnError: func(err error) {
-			log.Printf("xift ui: daemon supervisor: %v", err)
+		OnFirstScanChoice: func(mode string) {
+			if mode == "fast" {
+				runFastIndexFlow()
+				return
+			}
+			daemonSupervisor.Start(context.Background())
 		},
+		OnFastRebuild: runFastIndexFlow,
 	})
 
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
@@ -120,11 +166,28 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 	})
 
 	mygo.App.WhenReady(func() {
-		daemonSupervisor.Start(context.Background())
+		// On a fresh Windows launch with no cached index and no external daemon
+		// running, prompt the user before starting the initial scan so they can
+		// choose a one-shot UAC MFT build (exits immediately) or normal mode.
+		trayOnly := strings.EqualFold(strings.TrimSpace(startMode), "tray") ||
+			strings.EqualFold(strings.TrimSpace(startMode), "hidden")
+		needFirstScanPrompt := false
+		if !trayOnly && desktop.SupportsElevatedIndex() && !hasIndexCache(dataDir) {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			err := daemonProbe(probeCtx)
+			cancel()
+			if err != nil {
+				needFirstScanPrompt = true
+			}
+		}
+		if needFirstScanPrompt {
+			supervisor.SetFirstScanPrompt(true)
+		} else {
+			daemonSupervisor.Start(context.Background())
+		}
 
 		// The tray host owns the OS hotkey, so it applies the persisted value
 		// before Start registers anything.
-		dataDir := storage.DefaultDataDir()
 		loaded, _, loadErr := settings.Load(dataDir)
 		if loadErr != nil {
 			log.Printf("xift ui: settings: %v (using defaults)", loadErr)
@@ -213,6 +276,12 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 		emit(desktop.WorkerEvent{Evt: "set-hotkey-request", Hotkey: acc})
 		return acc, nil
 	})
+	app.SetFirstScanChoiceHandler(func(mode string) {
+		emit(desktop.WorkerEvent{Evt: "first-scan-choice", Mode: mode})
+	})
+	app.SetFastRebuildHandler(func() {
+		emit(desktop.WorkerEvent{Evt: "rebuild-index-fast"})
+	})
 
 	mygo.App.OnQuit(func() {
 		app.Quit()
@@ -247,11 +316,25 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 						if c.Query != "" {
 							app.SetQueryInput(c.Query)
 						}
+						if c.FastIndexRunning || c.Error != "" {
+							app.SetFastIndexState(c.FastIndexRunning, c.Error)
+						}
+						if c.PromptFirstScan {
+							app.SetFirstScanPrompt(true)
+						}
 						if c.Mode == "tray" {
 							app.Hide()
 						} else {
 							app.ShowMain()
 						}
+					})
+				case "first-scan-prompt":
+					mygo.RunOnMain(func() {
+						app.SetFirstScanPrompt(c.PromptFirstScan)
+					})
+				case "first-scan-state":
+					mygo.RunOnMain(func() {
+						app.SetFastIndexState(c.FastIndexRunning, c.Error)
 					})
 				case "hide":
 					mygo.RunOnMain(func() {
@@ -282,4 +365,14 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// hasIndexCache reports whether dataDir already contains a persisted index
+// MANIFEST, distinguishing a fresh first launch from subsequent starts.
+func hasIndexCache(dataDir string) bool {
+	if dataDir == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dataDir, "index", "MANIFEST"))
+	return err == nil && !st.IsDir() && st.Size() > 0
 }

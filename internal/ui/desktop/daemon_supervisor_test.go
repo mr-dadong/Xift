@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -188,5 +189,84 @@ func TestDaemonRetryDelay(t *testing.T) {
 		if got := daemonRetryDelay(attempt, base, max); got != w {
 			t.Fatalf("daemonRetryDelay(%d) = %v, want %v", attempt, got, w)
 		}
+	}
+}
+
+// TestInProcessDaemonSpawnerLifecycle verifies the in-process spawner runs the
+// daemon in a goroutine with the current PID and shuts it down gracefully via
+// context cancellation on Quit.
+func TestInProcessDaemonSpawnerLifecycle(t *testing.T) {
+	if _, err := NewInProcessDaemonSpawner(nil)(); err == nil {
+		t.Fatal("nil runner must return an error")
+	}
+
+	started := make(chan struct{}, 1)
+	canceled := atomic.Bool{}
+	sup := NewDaemonSupervisor(DaemonSupervisorConfig{
+		Probe: func(context.Context) error { return errors.New("no external daemon") },
+		Spawn: NewInProcessDaemonSpawner(func(ctx context.Context) error {
+			started <- struct{}{}
+			<-ctx.Done()
+			canceled.Store(true)
+			return nil
+		}),
+		RetryBase: 10 * time.Millisecond,
+		RetryMax:  20 * time.Millisecond,
+	})
+
+	sup.Start(context.Background())
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for in-process daemon to start")
+	}
+	waitForCondition(t, 2*time.Second, func() bool { return sup.Stats().ChildAlive })
+
+	st := sup.Stats()
+	if st.Spawned != 1 || st.ChildPID != os.Getpid() {
+		t.Fatalf("stats = %+v, want 1 in-process daemon with PID %d", st, os.Getpid())
+	}
+
+	sup.Quit()
+	if !canceled.Load() {
+		t.Fatal("Quit must cancel the in-process daemon context for graceful shutdown")
+	}
+	if sup.Stats().ChildAlive {
+		t.Fatal("in-process daemon still marked alive after Quit")
+	}
+}
+
+// TestDaemonSupervisorPauseAllowsRestart verifies Pause cleanly stops the
+// in-process daemon and allows Start to launch a fresh instance afterwards.
+func TestDaemonSupervisorPauseAllowsRestart(t *testing.T) {
+	var runs atomic.Int32
+	started := make(chan struct{}, 2)
+	sup := NewDaemonSupervisor(DaemonSupervisorConfig{
+		Probe: func(context.Context) error { return errors.New("no external daemon") },
+		Spawn: NewInProcessDaemonSpawner(func(ctx context.Context) error {
+			runs.Add(1)
+			started <- struct{}{}
+			<-ctx.Done()
+			return nil
+		}),
+		RetryBase: 10 * time.Millisecond,
+		RetryMax:  20 * time.Millisecond,
+	})
+	defer sup.Quit()
+
+	sup.Start(context.Background())
+	<-started
+	waitForCondition(t, 2*time.Second, func() bool { return sup.Stats().ChildAlive })
+
+	sup.Pause()
+	if sup.Stats().ChildAlive {
+		t.Fatal("daemon still alive after Pause")
+	}
+
+	sup.Start(context.Background())
+	<-started
+	waitForCondition(t, 2*time.Second, func() bool { return sup.Stats().ChildAlive })
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("runs = %d, want 2 after Pause + Start", got)
 	}
 }

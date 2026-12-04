@@ -264,58 +264,52 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 		FontSize(11).TextColor(pal.textFaint).SingleLine()
 }
 
-// renderWindowsMFTServiceSection shows the optional Windows read-only MFT/USN
-// service status and one-click UAC install/uninstall button. Hidden on non-Windows.
-func (a *App) renderWindowsMFTServiceSection(c *ui.Context, dataDir string, pal palette) {
-	if a.serviceBridge == nil {
+// renderWindowsMFTServiceSection offers a one-shot elevated MFT rebuild on
+// Windows (exits immediately after indexing; no persistent service installed).
+// If a legacy XiftIndexService is already installed, an uninstall button is
+// shown so the user can remove it cleanly.
+func (a *App) renderWindowsMFTServiceSection(c *ui.Context, _ string, pal palette) {
+	hasLegacyService := false
+	if a.serviceBridge != nil {
+		info := a.serviceBridge.Status()
+		if info.State == service.StateUnsupported {
+			return
+		}
+		hasLegacyService = info.Installed
+	} else if !SupportsElevatedIndex() {
 		return
 	}
-	info := a.serviceBridge.Status()
-	if info.State == service.StateUnsupported {
-		return
-	}
+
+	a.mu.Lock()
+	fastRunning := a.fastIndexRunning
+	fastErr := a.fastIndexError
+	fb, fbErr := a.serviceFeedback, a.serviceFeedbackE
+	onRebuild := a.onFastRebuild
+	a.mu.Unlock()
 
 	ui.Divider(c)
-	statusText := "未启用（当前使用普通权限目录扫描）"
-	switch info.State {
-	case service.StateRunning:
-		statusText = "运行中（直读 NTFS MFT + USN Journal）"
-	case service.StateStopped:
-		statusText = "已安装（未运行）"
+	modeText := "按需一次性提权（用完即关，不安装常驻服务）"
+	if fastRunning {
+		modeText = "正在通过极速 MFT 模式重建索引…"
 	}
-	renderSettingsField(c, "极速 MFT 服务", statusText, pal)
+	renderSettingsField(c, "极速重建", modeText, pal)
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		if !info.Installed || !info.Running {
-			btnLabel := "启用极速 MFT 服务"
-			if info.Installed {
-				btnLabel = "启动 MFT 服务"
-			}
-			if styledButton(c, btnLabel, pal).Clicked() {
-				sid, err := a.serviceBridge.CurrentUserSID()
-				if err == nil {
-					err = a.serviceBridge.InstallElevated(dataDir, sid)
-				}
-				a.mu.Lock()
-				if err != nil {
-					a.serviceFeedback = err.Error()
-					a.serviceFeedbackE = true
-				} else {
-					a.serviceFeedback = "已请求启动只读 MFT 服务（需一次 UAC 授权），就绪后自动生效。"
-					a.serviceFeedbackE = false
-				}
-				a.mu.Unlock()
+		if !fastRunning && onRebuild != nil {
+			if styledButton(c, "极速重建索引", pal).Clicked() {
+				a.SetFastIndexState(true, "")
+				onRebuild()
 			}
 		}
-		if info.Installed {
-			if styledButton(c, "卸载 MFT 服务", pal).Clicked() {
+		if hasLegacyService {
+			if styledButton(c, "卸载旧 MFT 服务", pal).Clicked() {
 				err := a.serviceBridge.UninstallElevated()
 				a.mu.Lock()
 				if err != nil {
 					a.serviceFeedback = err.Error()
 					a.serviceFeedbackE = true
 				} else {
-					a.serviceFeedback = "已请求卸载 MFT 服务，完成后将自动回退普通模式。"
+					a.serviceFeedback = "已请求卸载旧 MFT 服务，完成后将自动回退普通模式。"
 					a.serviceFeedbackE = false
 				}
 				a.mu.Unlock()
@@ -323,10 +317,9 @@ func (a *App) renderWindowsMFTServiceSection(c *ui.Context, dataDir string, pal 
 		}
 	})
 
-	a.mu.Lock()
-	fb, fbErr := a.serviceFeedback, a.serviceFeedbackE
-	a.mu.Unlock()
-	if fb != "" {
+	if fastErr != "" {
+		ui.Text(c, fastErr).FontSize(11).TextColor(pal.errorText)
+	} else if fb != "" {
 		fg := pal.okText
 		if fbErr {
 			fg = pal.errorText

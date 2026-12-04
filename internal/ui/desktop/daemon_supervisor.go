@@ -50,9 +50,9 @@ type DaemonSupervisorStats struct {
 }
 
 // DaemonSupervisor keeps a local daemon available: it adopts an already
-// listening daemon, otherwise spawns `xift daemon` and restarts it with
-// exponential backoff when it exits unexpectedly. Quit terminates only the
-// child this process spawned.
+// listening daemon, otherwise starts one via Spawn (either in-process or as a
+// child process) and restarts it with exponential backoff when it exits
+// unexpectedly. Quit terminates only the daemon instance this supervisor started.
 type DaemonSupervisor struct {
 	cfg DaemonSupervisorConfig
 
@@ -194,6 +194,39 @@ func (s *DaemonSupervisor) report(err error) {
 	}
 }
 
+// Pause stops supervision and gracefully terminates any daemon started by this
+// supervisor without marking it permanently quit, so Start may be called again
+// (for example, around a one-shot elevated index rebuild).
+func (s *DaemonSupervisor) Pause() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cancel := s.cancel
+	proc := s.child
+	done := s.done
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if proc != nil {
+		_ = proc.Kill()
+	}
+	if done != nil {
+		<-done
+	}
+
+	s.mu.Lock()
+	if !s.quitting {
+		s.started = false
+		s.adopted = false
+		s.cancel = nil
+		s.done = nil
+	}
+	s.mu.Unlock()
+}
+
 // Quit stops supervision and terminates the daemon child this process spawned.
 // An adopted daemon is never terminated. Safe to call more than once.
 func (s *DaemonSupervisor) Quit() {
@@ -326,5 +359,50 @@ func NewSelfExecDaemonSpawner(endpoint string) DaemonSpawner {
 			return nil, err
 		}
 		return &execDaemonProcess{cmd: cmd}, nil
+	}
+}
+
+// InProcessDaemonRunner runs a daemon inside the current process until ctx is
+// canceled.
+type InProcessDaemonRunner func(ctx context.Context) error
+
+type inProcessDaemonProcess struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
+
+func (p *inProcessDaemonProcess) PID() int { return os.Getpid() }
+
+func (p *inProcessDaemonProcess) Wait() error {
+	<-p.done
+	return p.err
+}
+
+func (p *inProcessDaemonProcess) Kill() error {
+	p.cancel()
+	return nil
+}
+
+// NewInProcessDaemonSpawner returns a DaemonSpawner that runs the daemon in a
+// goroutine inside the current process instead of spawning a child process.
+// Calling Kill on the returned handle cancels the daemon's context so it shuts
+// down gracefully.
+func NewInProcessDaemonSpawner(run InProcessDaemonRunner) DaemonSpawner {
+	return func() (DaemonProcess, error) {
+		if run == nil {
+			return nil, errors.New("desktop: nil in-process daemon runner")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		proc := &inProcessDaemonProcess{
+			cancel: cancel,
+			done:   make(chan struct{}),
+		}
+		go func() {
+			defer close(proc.done)
+			defer cancel()
+			proc.err = run(ctx)
+		}()
+		return proc, nil
 	}
 }

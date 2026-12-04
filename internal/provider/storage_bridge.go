@@ -59,7 +59,28 @@ func (w *StorageSegmentWriter) WriteRecord(rec ScanRecord) error {
 	if w.closed {
 		return storage.ErrClosed
 	}
+	return w.writeRecordLocked(rec)
+}
 
+// WriteBatch appends a batch of pruned ScanRecords under a single lock acquisition.
+func (w *StorageSegmentWriter) WriteBatch(recs []ScanRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return storage.ErrClosed
+	}
+	for i := range recs {
+		if err := w.writeRecordLocked(recs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *StorageSegmentWriter) writeRecordLocked(rec ScanRecord) error {
 	volID := rec.VolID
 	if volID == 0 {
 		volID = w.vol.VolID

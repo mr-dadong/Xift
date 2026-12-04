@@ -39,6 +39,12 @@ type TraySupervisorConfig struct {
 	// ThemeSink applies an appearance the worker switched to, so the tray
 	// host can hand it to the OS appearance source.
 	ThemeSink func(mode string)
+	// OnFirstScanChoice is invoked when the user chooses "fast" or "normal" in
+	// the first-run indexing choice modal.
+	OnFirstScanChoice func(mode string)
+	// OnFastRebuild is invoked when the user triggers a one-shot elevated MFT
+	// rebuild from Settings -> Index.
+	OnFastRebuild func()
 }
 
 // SupervisorStats reports worker subprocess lifecycle counters and current PID.
@@ -93,26 +99,33 @@ type TraySupervisor struct {
 	hotkeyBinder HotkeyBinder
 	hotkeyStore  SettingsStore
 	settingsDir  string
-	themeSink    func(mode string)
-	lifecycle    *Lifecycle
+	themeSink         func(mode string)
+	onFirstScanChoice func(mode string)
+	onFastRebuild     func()
+	lifecycle         *Lifecycle
 
-	mu             sync.Mutex
-	worker         *workerHandle
-	retainedQuery  string
-	warnings       []string
-	workersSpawned uint64
-	workersExited  uint64
+	mu               sync.Mutex
+	worker           *workerHandle
+	retainedQuery    string
+	warnings         []string
+	promptFirstScan  bool
+	fastIndexRunning bool
+	fastIndexError   string
+	workersSpawned   uint64
+	workersExited    uint64
 }
 
 // NewTraySupervisor constructs a TraySupervisor that manages on-demand window workers.
 func NewTraySupervisor(cfg TraySupervisorConfig) *TraySupervisor {
 	s := &TraySupervisor{
-		spawner:      cfg.Spawner,
-		onError:      cfg.OnError,
-		hotkeyBinder: cfg.HotkeyBinder,
-		hotkeyStore:  cfg.HotkeyStore,
-		settingsDir:  cfg.SettingsDir,
-		themeSink:    cfg.ThemeSink,
+		spawner:           cfg.Spawner,
+		onError:           cfg.OnError,
+		hotkeyBinder:      cfg.HotkeyBinder,
+		hotkeyStore:       cfg.HotkeyStore,
+		settingsDir:       cfg.SettingsDir,
+		themeSink:         cfg.ThemeSink,
+		onFirstScanChoice: cfg.OnFirstScanChoice,
+		onFastRebuild:     cfg.OnFastRebuild,
 	}
 
 	s.lifecycle = NewLifecycle(LifecycleConfig{
@@ -265,11 +278,20 @@ func (s *TraySupervisor) handleShow(mode WindowMode, recreated bool) {
 		showQuery = query
 	}
 
+	s.mu.Lock()
+	promptFirst := s.promptFirstScan
+	fastRunning := s.fastIndexRunning
+	fastErr := s.fastIndexError
+	s.mu.Unlock()
+
 	if err := h.writeCmd(WorkerCommand{
-		Cmd:      "show",
-		Mode:     mode.String(),
-		Query:    showQuery,
-		Warnings: warnings,
+		Cmd:              "show",
+		Mode:             mode.String(),
+		Query:            showQuery,
+		Warnings:         warnings,
+		PromptFirstScan:  promptFirst,
+		FastIndexRunning: fastRunning,
+		Error:            fastErr,
 	}); err != nil {
 		// Worker pipe broke; respawn once cleanly and restore retainedQuery.
 		s.stopWorker()
@@ -283,12 +305,50 @@ func (s *TraySupervisor) handleShow(mode WindowMode, recreated bool) {
 		s.mu.Lock()
 		latestQuery := s.retainedQuery
 		latestWarnings := append([]string(nil), s.warnings...)
+		promptFirst = s.promptFirstScan
+		fastRunning = s.fastIndexRunning
+		fastErr = s.fastIndexError
 		s.mu.Unlock()
 		_ = h2.writeCmd(WorkerCommand{
-			Cmd:      "show",
-			Mode:     mode.String(),
-			Query:    latestQuery,
-			Warnings: latestWarnings,
+			Cmd:              "show",
+			Mode:             mode.String(),
+			Query:            latestQuery,
+			Warnings:         latestWarnings,
+			PromptFirstScan:  promptFirst,
+			FastIndexRunning: fastRunning,
+			Error:            fastErr,
+		})
+	}
+}
+
+// SetFirstScanPrompt toggles the first-run indexing choice prompt and forwards
+// it to any running window worker.
+func (s *TraySupervisor) SetFirstScanPrompt(open bool) {
+	s.mu.Lock()
+	s.promptFirstScan = open
+	h := s.worker
+	s.mu.Unlock()
+	if h != nil {
+		_ = h.writeCmd(WorkerCommand{Cmd: "first-scan-prompt", PromptFirstScan: open})
+	}
+}
+
+// SetFastIndexState updates the one-shot elevated MFT index build indicator on
+// the tray supervisor and any active window worker.
+func (s *TraySupervisor) SetFastIndexState(running bool, errMsg string) {
+	s.mu.Lock()
+	s.fastIndexRunning = running
+	s.fastIndexError = errMsg
+	if running {
+		s.promptFirstScan = false
+	}
+	h := s.worker
+	s.mu.Unlock()
+	if h != nil {
+		_ = h.writeCmd(WorkerCommand{
+			Cmd:              "first-scan-state",
+			FastIndexRunning: running,
+			Error:            errMsg,
 		})
 	}
 }
@@ -352,6 +412,18 @@ func (s *TraySupervisor) monitorWorker(h *workerHandle) {
 			// Rebinding must not run on the worker's stdout scanner: it touches
 			// the OS and may block.
 			go s.handleHotkeyRequest(h, evt.Hotkey)
+		case "first-scan-choice":
+			s.mu.Lock()
+			s.promptFirstScan = false
+			cb := s.onFirstScanChoice
+			s.mu.Unlock()
+			if cb != nil {
+				go cb(evt.Mode)
+			}
+		case "rebuild-index-fast":
+			if s.onFastRebuild != nil {
+				go s.onFastRebuild()
+			}
 		}
 	}
 

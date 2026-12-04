@@ -3,15 +3,16 @@
 package windows
 
 import (
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// batchDirBufSize is one directory-enumeration buffer. 64 KiB holds roughly
-// 400 average records, which keeps the kernel call count low without pinning
-// large buffers per worker.
-const batchDirBufSize = 64 * 1024
+// batchDirBufSize is one directory-enumeration buffer. 128 KiB holds roughly
+// 800 average records, cutting kernel round trips on large directories without
+// pinning large buffers per worker.
+const batchDirBufSize = 128 * 1024
 
 // fileIDBothDirInfo mirrors FILE_ID_BOTH_DIR_INFO. Declaring FileName as a
 // one-element array lets unsafe.Offsetof derive the name offset, so the struct
@@ -61,7 +62,7 @@ func openBatchDir(dirPath string) (windows.Handle, error) {
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil,
 		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_SEQUENTIAL_SCAN,
 		0,
 	)
 }
@@ -115,7 +116,7 @@ func readDirBatchHandleInto(h windows.Handle, buf []byte, dst []batchDirEntry) (
 			if nameEnd > uint32(len(buf)) {
 				break
 			}
-			name := windows.UTF16ToString(unsafe.Slice(
+			name := decodeUTF16Name(unsafe.Slice(
 				(*uint16)(unsafe.Pointer(&buf[off+batchDirNameOffset])),
 				int(rec.FileNameLength)/2,
 			))
@@ -177,4 +178,46 @@ func usableBatchBuf(buf []byte) []byte {
 func batchEnumAvailable(dirPath string) bool {
 	_, err := readDirBatch(dirPath, nil)
 	return err == nil
+}
+
+// decodeUTF16Name decodes a fixed-length UTF-16 filename from kernel directory
+// buffers. Most filenames are pure ASCII, so a stack-buffered ASCII fast path
+// avoids the intermediate []rune allocation of windows.UTF16ToString.
+func decodeUTF16Name(u []uint16) string {
+	n := len(u)
+	if n == 0 {
+		return ""
+	}
+	var stack [256]byte
+	var dst []byte
+	if n <= len(stack) {
+		dst = stack[:n]
+	}
+	for i, c := range u {
+		if c == 0 {
+			if dst != nil {
+				return string(dst[:i])
+			}
+			return string(utf16.Decode(u[:i]))
+		}
+		if c >= 0x80 {
+			// Fall back to full UTF-16 decoding (stopping at any embedded NUL).
+			end := len(u)
+			for j := i + 1; j < len(u); j++ {
+				if u[j] == 0 {
+					end = j
+					break
+				}
+			}
+			return string(utf16.Decode(u[:end]))
+		}
+		if dst == nil {
+			dst = make([]byte, n)
+			for k := 0; k < i; k++ {
+				dst[k] = byte(u[k])
+			}
+		}
+		dst[i] = byte(c)
+	}
+	return string(dst)
 }

@@ -186,6 +186,7 @@ func (a *App) renderMainWindow(c *ui.Context) {
 	})
 
 	a.renderSettingsModal(c, pal)
+	a.renderFirstScanPromptModal(c, pal)
 }
 
 // renderBentoHome draws the warm editorial Bento launchpad when no query is active.
@@ -207,8 +208,11 @@ func (a *App) renderBentoHome(c *ui.Context, snap SearchSnapshot, wantFocus bool
 			ui.Column(c).Width(780).MaxWidthPercent(94).Gap(16).Children(func() {
 				// Editorial Hero Heading + Elevated 52px Command Search Card.
 				ui.Column(c.Key("home-hero")).FillWidth().Gap(10).Transition(staggeredCardMotion(0)).Children(func() {
+					a.mu.Lock()
+					fastRunning := a.fastIndexRunning
+					a.mu.Unlock()
 					heading := "搜索你的电脑"
-					if snap.Indexing {
+					if snap.Indexing || fastRunning {
 						heading = "正在为你的电脑建立搜索索引"
 					}
 					ui.Text(c, heading).FontSize(20).FontWeight(700).TextColor(pal.textStrong).SingleLine()
@@ -324,7 +328,22 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 		Border(1, pal.panelEdge).
 		Shadow(0, 4, 16, 0, pal.cardShadow).
 		Children(func() {
+			a.mu.Lock()
+			fastRunning, fastErr := a.fastIndexRunning, a.fastIndexError
+			a.mu.Unlock()
 			switch {
+			case fastRunning:
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(28, 28).Radius(7).Center().Background(pal.accentSoft).Children(func() {
+						ui.Icon(c, svgDrive).Size(14, 14).TextColor(pal.accent)
+					})
+					ui.Column(c).Gap(1).Children(func() {
+						ui.Text(c, "极速 MFT 索引建立中").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+						ui.Text(c, "直读 NTFS 主文件表，完成后自动退出提权进程").FontSize(11).TextColor(pal.textMuted).SingleLine()
+					})
+				})
+				ui.Text(c, "无需安装后台服务，建库完成后将自动载入索引。").
+					FontSize(11).TextColor(pal.textFaint)
 			case snap.Indexing:
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(28, 28).Radius(7).Center().Background(pal.accentSoft).Children(func() {
@@ -384,6 +403,9 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 				ui.Spacer(c)
 				ui.Text(c, "索引只读取文件名与元数据，不上传、不修改任何文件；关闭窗口后会继续在后台建立。").
 					FontSize(10.5).TextColor(pal.textFaint)
+				if fastErr != "" {
+					ui.Text(c, "已回退普通模式："+fastErr).FontSize(10.5).TextColor(pal.errorText)
+				}
 
 			case snap.IndexDone:
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"github.com/mr-dadong/Xift/internal/filter"
@@ -22,19 +23,55 @@ import (
 // newProvider opens the platform read-only scan provider. Tests replace it to
 // exercise the unsupported-platform path.
 var newProvider = func(pruner *filter.Pruner) (provider.FSProvider, error) {
-	return platform.NewDefaultProvider(pruner, provider.Options{})
+	return platform.NewDefaultProvider(pruner, provider.Options{
+		Workers:            scanWorkers(),
+		DisableLowPriority: true,
+	})
 }
 
-// scanWorkers is the concurrency the default provider will use, for status
-// reporting. The provider resolves the same rule internally; this mirrors it so
-// the reported number matches the workers actually running.
+// scanWorkers picks the concurrency for daemon background scans: scales up to
+// 16 workers on many-core hosts so unprivileged directory scans keep SSD I/O
+// queues saturated without starving the desktop UI.
 func scanWorkers() int {
-	return provider.ResolveWorkers(0)
+	cores := runtime.GOMAXPROCS(0)
+	if cores < 1 {
+		cores = 1
+	}
+	w := cores
+	if w > 16 {
+		w = 16
+	}
+	if w < 4 && cores >= 4 {
+		w = 4
+	}
+	return provider.ResolveWorkers(w)
 }
 
 // runDaemon starts the daemon server. Tests replace it to assert the assembled
 // configuration without binding a real endpoint.
 var runDaemon = Run
+
+// DefaultOptions configures a daemon instance assembled with the same pruning
+// rules, volume enumeration, live watch, and first-scan wiring as `xift daemon`.
+type DefaultOptions struct {
+	DataDir         string
+	Endpoint        string
+	EnableL2        bool
+	EnableWatch     bool
+	EnableFirstScan bool
+	OnHealError     func(error)
+}
+
+// RunDefault builds the standard daemon configuration and runs the daemon
+// until ctx is canceled.
+func RunDefault(ctx context.Context, opts DefaultOptions) error {
+	cfg, err := daemonConfig(ctx, opts.DataDir, opts.Endpoint, opts.EnableL2, opts.EnableWatch, opts.EnableFirstScan)
+	if err != nil {
+		return err
+	}
+	cfg.OnHealError = opts.OnHealError
+	return runDaemon(ctx, cfg)
+}
 
 // RunMain runs the `xift daemon` role of the unified binary and returns a
 // process exit code. It owns the daemon flag surface, the configuration

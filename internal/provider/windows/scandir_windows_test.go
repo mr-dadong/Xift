@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/mr-dadong/Xift/internal/filter"
 	"github.com/mr-dadong/Xift/internal/provider"
@@ -343,5 +344,30 @@ func TestRootNameContract(t *testing.T) {
 		if got := volumeRootNodeName(in); got != want {
 			t.Errorf("scandir root %q = %q, MFT root = %q; tiers must agree", in, got, want)
 		}
+	}
+}
+
+// TestDecodeUTF16Name verifies the ASCII fast path and UTF-16 fallback agree
+// with unicode/utf16 across ASCII, CJK, emoji, embedded NUL, and long names.
+func TestDecodeUTF16Name(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []uint16
+		want string
+	}{
+		{"empty", nil, ""},
+		{"ascii", utf16.Encode([]rune("main.go")), "main.go"},
+		{"long_ascii", utf16.Encode([]rune(strings.Repeat("a", 300))), strings.Repeat("a", 300)},
+		{"cjk", utf16.Encode([]rune("测试文档_2026.pdf")), "测试文档_2026.pdf"},
+		{"emoji", utf16.Encode([]rune("notes_🚀.md")), "notes_🚀.md"},
+		{"embedded_nul_ascii", []uint16{'a', 'b', 0, 'c'}, "ab"},
+		{"embedded_nul_unicode", append(utf16.Encode([]rune("中文")), 0, 'x'), "中文"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decodeUTF16Name(tc.in); got != tc.want {
+				t.Fatalf("decodeUTF16Name = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

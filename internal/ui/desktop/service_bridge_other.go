@@ -25,3 +25,14 @@ func (unsupportedServiceBridge) InstallElevated(_, _ string) error {
 func (unsupportedServiceBridge) UninstallElevated() error {
 	return service.ErrUnsupported
 }
+
+// SupportsElevatedIndex reports whether this platform supports a one-shot
+// UAC-elevated MFT index build.
+func SupportsElevatedIndex() bool {
+	return false
+}
+
+// RunElevatedIndex is only supported on Windows.
+func RunElevatedIndex(string) error {
+	return service.ErrUnsupported
+}

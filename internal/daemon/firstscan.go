@@ -17,15 +17,15 @@ import (
 const firstScanMarkerName = "first-scan.done"
 
 // defaultFirstScanSegmentNodes caps one first-scan dense segment. It is
-// deliberately far below storage.DefaultDenseSegmentNodes (10M): rolling
-// commits make indexed nodes queryable during the scan, trading a few extra
-// MANIFEST rewrites for progressive visibility.
-const defaultFirstScanSegmentNodes = 200_000
+// deliberately below storage.DefaultDenseSegmentNodes (10M) so rolling commits
+// make indexed nodes queryable during the scan while keeping intermediate
+// commit/MANIFEST overhead low.
+const defaultFirstScanSegmentNodes = 500_000
 
 // defaultFirstScanQueueCapacity bounds the records buffered per volume between
 // the parallel enumerators and the single segment writer. A full queue blocks
 // enumeration, degrading naturally to serial instead of growing memory.
-const defaultFirstScanQueueCapacity = 200_000
+const defaultFirstScanQueueCapacity = 400_000
 
 // FirstScanConfig configures the daemon's one-time background first scan.
 type FirstScanConfig struct {
@@ -153,8 +153,8 @@ type scanVolumeResult struct {
 }
 
 // defaultFirstScanChunkSize groups records sent over the per-volume queue to
-// cut channel lock/select overhead by ~500x while keeping the same memory cap.
-const defaultFirstScanChunkSize = 512
+// cut channel lock/select overhead while keeping the same memory cap.
+const defaultFirstScanChunkSize = 1024
 
 // scanQueueSink forwards enumeration records in bounded chunks into a
 // per-volume channel. A full channel blocks the enumerator (backpressure
@@ -204,6 +204,58 @@ func (s *scanQueueSink) WriteRecord(rec provider.ScanRecord) error {
 	s.buf = make([]provider.ScanRecord, 0, s.chunkSize)
 	s.mu.Unlock()
 	return s.sendChunk(chunk)
+}
+
+func (s *scanQueueSink) WriteBatch(recs []provider.ScanRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	if s.chunkSize == 1 {
+		for i := range recs {
+			if err := s.sendChunk([]provider.ScanRecord{recs[i]}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var ready [][]provider.ScanRecord
+	s.mu.Lock()
+	for len(recs) > 0 {
+		space := s.chunkSize - len(s.buf)
+		if space <= 0 {
+			ready = append(ready, s.buf)
+			s.buf = make([]provider.ScanRecord, 0, s.chunkSize)
+			space = s.chunkSize
+		}
+		n := len(recs)
+		if n > space {
+			n = space
+		}
+		s.buf = append(s.buf, recs[:n]...)
+		recs = recs[n:]
+		if len(s.buf) >= s.chunkSize {
+			ready = append(ready, s.buf)
+			s.buf = make([]provider.ScanRecord, 0, s.chunkSize)
+		}
+	}
+	if len(s.buf) == 0 {
+		if s.flushTimer != nil {
+			s.flushTimer.Stop()
+			s.flushTimer = nil
+		}
+	} else if s.flushTimer == nil {
+		s.flushTimer = time.AfterFunc(10*time.Millisecond, func() {
+			_ = s.Flush()
+		})
+	}
+	s.mu.Unlock()
+
+	for _, chunk := range ready {
+		if err := s.sendChunk(chunk); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *scanQueueSink) Flush() error {
@@ -376,10 +428,8 @@ func (f *firstScan) recordScanOutcome(vol provider.VolumeInfo) {
 // cancelled; the caller then aborts and drains the queue.
 func (f *firstScan) writeVolume(ctx context.Context, queue <-chan []provider.ScanRecord, result <-chan scanVolumeResult, sw *provider.StorageSegmentWriter) (scanVolumeResult, bool) {
 	writeChunk := func(chunk []provider.ScanRecord) error {
-		for i := range chunk {
-			if err := sw.WriteRecord(chunk[i]); err != nil {
-				return err
-			}
+		if err := sw.WriteBatch(chunk); err != nil {
+			return err
 		}
 		f.indexedNodes.Add(uint64(len(chunk)))
 		return nil

@@ -309,3 +309,29 @@ func TestFirstScanStatusDistinguishesCommitted(t *testing.T) {
 		t.Fatalf("indexed_nodes = %d < committed_nodes = %d", st.IndexedNodes, st.CommittedNodes)
 	}
 }
+
+// TestScanQueueSinkWriteBatch verifies WriteBatch chunks and flushes records
+// identically to WriteRecord across chunk boundaries.
+func TestScanQueueSinkWriteBatch(t *testing.T) {
+	queue := make(chan []provider.ScanRecord, 8)
+	sink := newScanQueueSink(context.Background(), queue, 4)
+	recs := make([]provider.ScanRecord, 10)
+	for i := range recs {
+		recs[i] = provider.ScanRecord{VolID: 1, NodeKey: uint64(i + 1), Name: "f"}
+	}
+	if err := sink.WriteBatch(recs); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	if err := sink.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	close(queue)
+
+	var got int
+	for chunk := range queue {
+		got += len(chunk)
+	}
+	if got != len(recs) {
+		t.Fatalf("total records = %d, want %d", got, len(recs))
+	}
+}

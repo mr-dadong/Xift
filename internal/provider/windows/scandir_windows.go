@@ -179,6 +179,7 @@ func (p *Provider) scanDirectoryTopDown(
 				entries:   make([]scannedDirEntry, 0, 128),
 				names:     make([]string, 0, 128),
 				childJobs: make([]scanDirJob, 0, 32),
+				outRecs:   make([]provider.ScanRecord, 0, 128),
 			}
 			hasPrev := false
 			for {
@@ -224,6 +225,7 @@ type workerScratch struct {
 	entries   []scannedDirEntry
 	names     []string
 	childJobs []scanDirJob
+	outRecs   []provider.ScanRecord
 }
 
 func dirNeedsIgnoreScope(names []string, caseInsensitive bool) bool {
@@ -258,6 +260,36 @@ func (p *Provider) processWindowsDir(
 		return err
 	}
 
+	outRecs := scratch.outRecs[:0]
+	defer func() {
+		clear(outRecs)
+		scratch.outRecs = outRecs[:0]
+	}()
+	emitRec := func(rec provider.ScanRecord) {
+		outRecs = append(outRecs, rec)
+	}
+	flushRecs := func() error {
+		if len(outRecs) == 0 {
+			return nil
+		}
+		if bw, ok := writer.(provider.BatchSegmentWriter); ok {
+			err := bw.WriteBatch(outRecs)
+			clear(outRecs)
+			outRecs = outRecs[:0]
+			return err
+		}
+		for i := range outRecs {
+			if err := writer.WriteRecord(outRecs[i]); err != nil {
+				clear(outRecs)
+				outRecs = outRecs[:0]
+				return err
+			}
+		}
+		clear(outRecs)
+		outRecs = outRecs[:0]
+		return nil
+	}
+
 	entries := scratch.entries[:0]
 	if mode == provider.ScanModeBatch {
 		h, err := openBatchDir(job.diskDir)
@@ -273,14 +305,15 @@ func (p *Provider) processWindowsDir(
 
 		if job.self != nil {
 			mt, _ := dirMtimeFromHandle(h)
-			if err := writeDeferredDir(writer, vol, job, mt); err != nil {
-				return err
-			}
+			emitRec(deferredDirRecord(vol, job, mt))
 		}
 		raw, err := readDirBatchHandleInto(h, scratch.buf, scratch.raw)
 		scratch.raw = raw
 		if err != nil {
 			clear(raw)
+			if wErr := flushRecs(); wErr != nil {
+				return wErr
+			}
 			return tolerateDirError(job, cleanRoot, err)
 		}
 		for i := range raw {
@@ -289,12 +322,13 @@ func (p *Provider) processWindowsDir(
 		clear(raw)
 	} else {
 		if job.self != nil {
-			if err := writeDeferredDir(writer, vol, job, 0); err != nil {
-				return err
-			}
+			emitRec(deferredDirRecord(vol, job, 0))
 		}
 		ents, err := os.ReadDir(job.diskDir)
 		if err != nil {
+			if wErr := flushRecs(); wErr != nil {
+				return wErr
+			}
 			return tolerateDirError(job, cleanRoot, err)
 		}
 		for _, ent := range ents {
@@ -386,16 +420,14 @@ func (p *Provider) processWindowsDir(
 				continue
 			}
 			// Folded shell or reparse point: no expansion, write it now.
-			if err := writer.WriteRecord(provider.ScanRecord{
+			emitRec(provider.ScanRecord{
 				VolID:     vol.VolID,
 				NodeKey:   e.key,
 				ParentKey: job.parentKey,
 				Name:      e.name,
 				Flags:     flags,
 				ModTime:   e.modTime,
-			}); err != nil {
-				return err
-			}
+			})
 			continue
 		}
 
@@ -403,7 +435,7 @@ func (p *Provider) processWindowsDir(
 		if !dec.Keep {
 			continue
 		}
-		if err := writer.WriteRecord(provider.ScanRecord{
+		emitRec(provider.ScanRecord{
 			VolID:     vol.VolID,
 			NodeKey:   e.key,
 			ParentKey: job.parentKey,
@@ -411,15 +443,32 @@ func (p *Provider) processWindowsDir(
 			Flags:     dec.Flags | extraFlags,
 			Size:      e.size,
 			ModTime:   e.modTime,
-		}); err != nil {
-			return err
-		}
+		})
 	}
 
+	// Flush this directory's own record and file records before enqueuing child
+	// directories so every parent record strictly precedes its descendants.
+	if err := flushRecs(); err != nil {
+		return err
+	}
 	if len(childJobs) > 0 {
 		enqueueBatch(childJobs)
 	}
 	return nil
+}
+
+func deferredDirRecord(vol provider.VolumeInfo, job scanDirJob, mtime int64) provider.ScanRecord {
+	if mtime == 0 {
+		mtime = job.self.modTime
+	}
+	return provider.ScanRecord{
+		VolID:     vol.VolID,
+		NodeKey:   job.self.key,
+		ParentKey: job.self.parentKey,
+		Name:      job.self.name,
+		Flags:     job.self.flags,
+		ModTime:   mtime,
+	}
 }
 
 // writeDeferredDir emits a directory record that was deferred from its parent's
@@ -429,17 +478,7 @@ func writeDeferredDir(writer provider.SegmentWriter, vol provider.VolumeInfo, jo
 	if job.self == nil {
 		return nil
 	}
-	if mtime == 0 {
-		mtime = job.self.modTime
-	}
-	return writer.WriteRecord(provider.ScanRecord{
-		VolID:     vol.VolID,
-		NodeKey:   job.self.key,
-		ParentKey: job.self.parentKey,
-		Name:      job.self.name,
-		Flags:     job.self.flags,
-		ModTime:   mtime,
-	})
+	return writer.WriteRecord(deferredDirRecord(vol, job, mtime))
 }
 
 // tolerateDirError keeps the historical error policy: an unreadable scan root

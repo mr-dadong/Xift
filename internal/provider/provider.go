@@ -136,6 +136,14 @@ type SegmentWriter interface {
 	WriteRecord(rec ScanRecord) error
 }
 
+// BatchSegmentWriter is an optional extension of SegmentWriter that accepts a
+// slice of ScanRecords under a single lock/dispatch to reduce per-record
+// contention during multi-worker scans.
+type BatchSegmentWriter interface {
+	SegmentWriter
+	WriteBatch(recs []ScanRecord) error
+}
+
 // SegmentWriterFunc adapts a plain function to the SegmentWriter interface.
 type SegmentWriterFunc func(rec ScanRecord) error
 

@@ -15,8 +15,12 @@ type WorkerCommand struct {
 	// Hotkey carries the binding in effect for the show command, the requested
 	// combination for set-hotkey-request, and the outcome for set-hotkey.
 	Hotkey string `json:"hotkey,omitempty"`
-	// Error explains a rejected hotkey request.
+	// Error explains a rejected hotkey request or fast-index fallback reason.
 	Error string `json:"error,omitempty"`
+	// PromptFirstScan asks the worker to open the first-run indexing mode choice modal.
+	PromptFirstScan bool `json:"prompt_first_scan,omitempty"`
+	// FastIndexRunning reports whether a one-shot elevated MFT index build is active.
+	FastIndexRunning bool `json:"fast_index_running,omitempty"`
 }
 
 // WorkerEvent is a JSON-line message sent from the MyGo window worker subprocess

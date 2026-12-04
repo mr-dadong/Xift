@@ -88,6 +88,14 @@ type App struct {
 	serviceFeedback  string
 	serviceFeedbackE bool
 
+	// First-scan choice modal and one-shot elevated MFT index state.
+	firstScanPromptOpen bool
+	firstScanPromptSent bool
+	fastIndexRunning    bool
+	fastIndexError      string
+	onFirstScanChoice   func(mode string)
+	onFastRebuild       func()
+
 	// One-shot index completion announcement state, owned by the render thread.
 	nowFn             func() time.Time
 	indexAnnounceSeen time.Time
