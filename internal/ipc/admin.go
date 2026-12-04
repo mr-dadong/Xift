@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/mr-dadong/Xift/internal/indexmeta"
 	"github.com/mr-dadong/Xift/internal/l2search"
 	"github.com/mr-dadong/Xift/internal/storage"
 )
@@ -65,6 +66,10 @@ type IndexStatus struct {
 	// therefore queryable, as opposed to IndexedNodes (written this run).
 	// Additive optional field: old clients ignore it, old daemons omit it.
 	CommittedNodes uint64 `json:"committed_nodes,omitempty"`
+	// LastBuild is the persisted outcome of the most recent completed build, so
+	// the UI can report its duration after a daemon restart. Additive optional
+	// field with the same compatibility rule as Volumes.
+	LastBuild *indexmeta.BuildSummary `json:"last_build,omitempty"`
 }
 
 // VolumeScanStatus is the collection tier chosen for one volume, plus the

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mr-dadong/Xift/internal/indexmeta"
 	"github.com/mr-dadong/Xift/internal/ipc"
 )
 
@@ -89,6 +90,10 @@ type SearchSnapshot struct {
 	// IndexCompletedAt is stamped once when this controller observes the
 	// scanning -> done transition and stays zero otherwise.
 	IndexCompletedAt time.Time
+	// LastBuild is the persisted outcome of the last completed build (duration,
+	// node count, finish time) and survives process restarts.
+	LastBuild    indexmeta.BuildSummary
+	HasLastBuild bool
 }
 
 // RowAt returns the materialized row for global virtual index idx if it resides
@@ -154,6 +159,8 @@ type SearchController struct {
 	indexElapsedMS   int64
 	indexWorkers     int
 	indexCompletedAt time.Time
+	lastBuild        indexmeta.BuildSummary
+	hasLastBuild     bool
 	indexPollCancel  context.CancelFunc
 	indexPollGen     uint64
 
@@ -577,6 +584,8 @@ func (s *SearchController) Snapshot() SearchSnapshot {
 		ElapsedMS:        s.indexElapsedMS,
 		Workers:          s.indexWorkers,
 		IndexCompletedAt: s.indexCompletedAt,
+		LastBuild:        s.lastBuild,
+		HasLastBuild:     s.hasLastBuild,
 	}
 }
 
@@ -616,6 +625,38 @@ func (s *SearchController) SetDaemonPending(pending bool) {
 	if changed {
 		s.notify()
 	}
+}
+
+// ClearIndexState forgets everything this controller learned about the index.
+// The UI calls it after the index is deleted, so stale counters cannot outlive
+// the files they describe (the daemon is down at that point and would never
+// correct them).
+func (s *SearchController) ClearIndexState() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.indexing = false
+	s.indexedNodes = 0
+	s.committedNodes = 0
+	s.indexDone = false
+	s.indexErr = ""
+	s.indexWasScanning = false
+	s.indexVolume = ""
+	s.indexVolumes = nil
+	s.indexElapsedMS = 0
+	s.indexWorkers = 0
+	s.indexCompletedAt = time.Time{}
+	s.lastBuild = indexmeta.BuildSummary{}
+	s.hasLastBuild = false
+	// Polling is deliberately left running: it is what notices the replacement
+	// daemon and repopulates these fields.
+	s.mu.Unlock()
+	s.notify()
 }
 
 // RefreshIndexStatus queries first-scan progress immediately, without waiting
@@ -785,6 +826,10 @@ func (s *SearchController) applyIndexStatus(st ipc.IndexStatus, gen uint64) {
 	s.indexVolumes = append(s.indexVolumes[:0], st.Volumes...)
 	s.indexElapsedMS = st.ElapsedMS
 	s.indexWorkers = st.Workers
+	if st.LastBuild != nil && st.LastBuild.Started() {
+		s.lastBuild = *st.LastBuild
+		s.hasLastBuild = true
+	}
 	if st.Scanning {
 		s.indexWasScanning = true
 	} else if wasScanning && st.Done && s.indexCompletedAt.IsZero() {

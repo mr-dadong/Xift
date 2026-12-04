@@ -243,8 +243,26 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 	} else {
 		renderSettingsField(c, "已索引", "暂无", pal)
 	}
-	if snap.ElapsedMS > 0 {
+	// Prefer the persisted summary; the in-memory elapsed only exists for a scan
+	// this process observed (an older daemon without a summary file).
+	if snap.ElapsedMS > 0 && !snap.HasLastBuild {
 		renderSettingsField(c, "上次扫描", formatElapsedSeconds(snap.ElapsedMS), pal)
+	}
+	// The build duration is persisted, so it survives the daemon restart that
+	// otherwise erases it from memory.
+	if snap.HasLastBuild {
+		duration := formatIndexElapsed(snap.LastBuild.DurationMS)
+		if duration == "" {
+			duration = "不足 1 秒"
+		}
+		detail := duration + " · " + formatCount(snap.LastBuild.Nodes) + " 项"
+		if snap.LastBuild.Partial {
+			detail += "（部分磁盘未完成）"
+		}
+		renderSettingsField(c, "建库用时", detail, pal)
+		if finished := snap.LastBuild.FinishedAt(); !finished.IsZero() {
+			renderSettingsField(c, "完成于", finished.Local().Format("2006-01-02 15:04"), pal)
+		}
 	}
 	if snap.Workers > 0 {
 		renderSettingsField(c, "后台并发", strconv.Itoa(snap.Workers), pal)
@@ -260,8 +278,56 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 
 	a.renderWindowsMFTServiceSection(c, dataDir, pal)
 
-	ui.Text(c, "索引数据本身只读展示，不会在这里删除或修改用户文件。").
+	a.renderDeleteIndexRow(c, dataDir, snap, pal)
+
+	ui.Text(c, "索引只读取文件名与元数据；删除索引不会改动任何用户文件。").
 		FontSize(11).TextColor(pal.textFaint).SingleLine()
+}
+
+// renderDeleteIndexRow offers a two-step "delete the local index" action. It is
+// only shown when an index actually exists, and the second click is what
+// commits: deleting is cheap to recover from (rebuild) but never instant.
+func (a *App) renderDeleteIndexRow(c *ui.Context, _ string, snap SearchSnapshot, pal palette) {
+	hasIndex := snap.IndexDone || snap.IndexedNodes > 0 || snap.HasLastBuild
+	if !hasIndex {
+		return
+	}
+	a.mu.Lock()
+	armed := a.deleteIndexArmed
+	fastRunning := a.fastIndexRunning
+	onDelete := a.onDeleteIndex
+	a.mu.Unlock()
+	if onDelete == nil || fastRunning {
+		return
+	}
+
+	ui.Divider(c)
+	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+		label := "删除本地索引"
+		if armed {
+			label = "确认删除本地索引"
+		}
+		if styledButton(c, label, pal).Clicked() {
+			if !armed {
+				a.mu.Lock()
+				a.deleteIndexArmed = true
+				a.mu.Unlock()
+				if a.host != nil {
+					a.host.Invalidate()
+				}
+				return
+			}
+			a.mu.Lock()
+			a.deleteIndexArmed = false
+			a.mu.Unlock()
+			onDelete()
+		}
+		hint := "只删除索引数据，不动任何用户文件；删除后需要重新建库。"
+		if armed {
+			hint = "再次点击即删除索引，随后会让你重新选择建库方式。"
+		}
+		ui.Text(c, hint).FontSize(11).TextColor(pal.textMuted).SingleLine()
+	})
 }
 
 // renderWindowsMFTServiceSection offers a one-shot elevated MFT rebuild on

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mr-dadong/Xift/internal/indexprogress"
 	"github.com/mr-dadong/Xift/internal/ui/settings"
 )
 
@@ -45,6 +46,8 @@ type TraySupervisorConfig struct {
 	// OnFastRebuild is invoked when the user triggers a one-shot elevated MFT
 	// rebuild from Settings -> Index.
 	OnFastRebuild func()
+	// OnDeleteIndex is invoked when the user confirms deleting the local index.
+	OnDeleteIndex func()
 }
 
 // SupervisorStats reports worker subprocess lifecycle counters and current PID.
@@ -94,25 +97,27 @@ func (h *workerHandle) sendQuitAndClose() {
 // restarts, and terminates the GPU worker subprocess on reclamation so the OS
 // reclaims 100% of graphics driver memory.
 type TraySupervisor struct {
-	spawner      WorkerSpawner
-	onError      func(error)
-	hotkeyBinder HotkeyBinder
-	hotkeyStore  SettingsStore
-	settingsDir  string
+	spawner           WorkerSpawner
+	onError           func(error)
+	hotkeyBinder      HotkeyBinder
+	hotkeyStore       SettingsStore
+	settingsDir       string
 	themeSink         func(mode string)
 	onFirstScanChoice func(mode string)
 	onFastRebuild     func()
+	onDeleteIndex     func()
 	lifecycle         *Lifecycle
 
-	mu               sync.Mutex
-	worker           *workerHandle
-	retainedQuery    string
-	warnings         []string
-	promptFirstScan  bool
-	fastIndexRunning bool
-	fastIndexError   string
-	workersSpawned   uint64
-	workersExited    uint64
+	mu                sync.Mutex
+	worker            *workerHandle
+	retainedQuery     string
+	warnings          []string
+	promptFirstScan   bool
+	fastIndexRunning  bool
+	fastIndexError    string
+	fastIndexProgress *indexprogress.Progress
+	workersSpawned    uint64
+	workersExited     uint64
 }
 
 // NewTraySupervisor constructs a TraySupervisor that manages on-demand window workers.
@@ -126,6 +131,7 @@ func NewTraySupervisor(cfg TraySupervisorConfig) *TraySupervisor {
 		themeSink:         cfg.ThemeSink,
 		onFirstScanChoice: cfg.OnFirstScanChoice,
 		onFastRebuild:     cfg.OnFastRebuild,
+		onDeleteIndex:     cfg.OnDeleteIndex,
 	}
 
 	s.lifecycle = NewLifecycle(LifecycleConfig{
@@ -282,6 +288,7 @@ func (s *TraySupervisor) handleShow(mode WindowMode, recreated bool) {
 	promptFirst := s.promptFirstScan
 	fastRunning := s.fastIndexRunning
 	fastErr := s.fastIndexError
+	fastProg := s.fastIndexProgress
 	s.mu.Unlock()
 
 	if err := h.writeCmd(WorkerCommand{
@@ -292,6 +299,7 @@ func (s *TraySupervisor) handleShow(mode WindowMode, recreated bool) {
 		PromptFirstScan:  promptFirst,
 		FastIndexRunning: fastRunning,
 		Error:            fastErr,
+		FastProgress:     fastProg,
 	}); err != nil {
 		// Worker pipe broke; respawn once cleanly and restore retainedQuery.
 		s.stopWorker()
@@ -308,6 +316,7 @@ func (s *TraySupervisor) handleShow(mode WindowMode, recreated bool) {
 		promptFirst = s.promptFirstScan
 		fastRunning = s.fastIndexRunning
 		fastErr = s.fastIndexError
+		fastProg = s.fastIndexProgress
 		s.mu.Unlock()
 		_ = h2.writeCmd(WorkerCommand{
 			Cmd:              "show",
@@ -317,6 +326,7 @@ func (s *TraySupervisor) handleShow(mode WindowMode, recreated bool) {
 			PromptFirstScan:  promptFirst,
 			FastIndexRunning: fastRunning,
 			Error:            fastErr,
+			FastProgress:     fastProg,
 		})
 	}
 }
@@ -343,14 +353,36 @@ func (s *TraySupervisor) SetFastIndexState(running bool, errMsg string) {
 		s.promptFirstScan = false
 	}
 	h := s.worker
+	progress := s.fastIndexProgress
 	s.mu.Unlock()
 	if h != nil {
 		_ = h.writeCmd(WorkerCommand{
 			Cmd:              "first-scan-state",
 			FastIndexRunning: running,
 			Error:            errMsg,
+			FastProgress:     progress,
 		})
 	}
+}
+
+// SetFastIndexProgress republishes the elevated build's live progress to any
+// active window worker. A nil progress clears it (build finished or aborted).
+func (s *TraySupervisor) SetFastIndexProgress(p *indexprogress.Progress) {
+	s.mu.Lock()
+	s.fastIndexProgress = p
+	running := s.fastIndexRunning
+	errMsg := s.fastIndexError
+	h := s.worker
+	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	_ = h.writeCmd(WorkerCommand{
+		Cmd:              "first-scan-state",
+		FastIndexRunning: running,
+		Error:            errMsg,
+		FastProgress:     p,
+	})
 }
 
 func (s *TraySupervisor) handleHide() {
@@ -423,6 +455,11 @@ func (s *TraySupervisor) monitorWorker(h *workerHandle) {
 		case "rebuild-index-fast":
 			if s.onFastRebuild != nil {
 				go s.onFastRebuild()
+			}
+		case "delete-index":
+			// Deletes a multi-hundred-file index tree: never on the scanner.
+			if s.onDeleteIndex != nil {
+				go s.onDeleteIndex()
 			}
 		}
 	}

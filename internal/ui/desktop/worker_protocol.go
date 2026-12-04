@@ -3,6 +3,8 @@ package desktop
 import (
 	"encoding/json"
 	"io"
+
+	"github.com/mr-dadong/Xift/internal/indexprogress"
 )
 
 // WorkerCommand is a JSON-line message sent from the zero-GPU tray supervisor
@@ -21,6 +23,10 @@ type WorkerCommand struct {
 	PromptFirstScan bool `json:"prompt_first_scan,omitempty"`
 	// FastIndexRunning reports whether a one-shot elevated MFT index build is active.
 	FastIndexRunning bool `json:"fast_index_running,omitempty"`
+	// FastProgress carries the elevated build's live progress. The child process
+	// is opaque to us (no stdio across the UAC boundary), so the tray host
+	// republishes what it polls from the build's progress file.
+	FastProgress *indexprogress.Progress `json:"fast_progress,omitempty"`
 }
 
 // WorkerEvent is a JSON-line message sent from the MyGo window worker subprocess

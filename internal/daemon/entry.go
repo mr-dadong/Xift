@@ -29,22 +29,22 @@ var newProvider = func(pruner *filter.Pruner) (provider.FSProvider, error) {
 	})
 }
 
-// scanWorkers picks the concurrency for daemon background scans: scales up to
-// 16 workers on many-core hosts so unprivileged directory scans keep SSD I/O
-// queues saturated without starving the desktop UI.
+// scanWorkers picks the concurrency for daemon background scans. It defers to
+// the provider's documented background policy (half the cores, clamped to
+// [4,8]): on a 16-core box wall time is flat from 8 to 16 workers while process
+// CPU nearly doubles, so the extra threads only steal CPU from the foreground
+// UI. A scan the user explicitly starts (the one-shot elevated rebuild) can ask
+// for more via `xift index --workers`.
 func scanWorkers() int {
-	cores := runtime.GOMAXPROCS(0)
+	return scanWorkersFor(runtime.GOMAXPROCS(0))
+}
+
+// scanWorkersFor is the testable form of scanWorkers with an explicit core count.
+func scanWorkersFor(cores int) int {
 	if cores < 1 {
 		cores = 1
 	}
-	w := cores
-	if w > 16 {
-		w = 16
-	}
-	if w < 4 && cores >= 4 {
-		w = 4
-	}
-	return provider.ResolveWorkers(w)
+	return provider.ResolveWorkersFor(0, cores)
 }
 
 // runDaemon starts the daemon server. Tests replace it to assert the assembled

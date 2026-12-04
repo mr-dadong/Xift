@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/mr-dadong/Xift/internal/filter"
+	"github.com/mr-dadong/Xift/internal/indexmeta"
+	"github.com/mr-dadong/Xift/internal/indexprogress"
 	"github.com/mr-dadong/Xift/internal/provider"
 	"github.com/mr-dadong/Xift/internal/provider/platform"
 	"github.com/mr-dadong/Xift/internal/storage"
@@ -42,17 +44,19 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fsFlags.SetOutput(stderr)
 
 	var (
-		dataDir string
-		rebuild bool
-		noPrune bool
-		asJSON  bool
-		workers int
+		dataDir      string
+		rebuild      bool
+		noPrune      bool
+		asJSON       bool
+		workers      int
+		progressFile string
 	)
 	fsFlags.StringVar(&dataDir, "data-dir", defaultDataDir(), "index data directory")
 	fsFlags.BoolVar(&rebuild, "rebuild", false, "clear existing index before scanning")
 	fsFlags.BoolVar(&noPrune, "no-prune", false, "disable default noise pruning presets")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON stats")
 	fsFlags.IntVar(&workers, "workers", 0, "scan concurrency (0 = throughput-knee default)")
+	fsFlags.StringVar(&progressFile, "progress-file", "", "publish live build progress to this file (used by the desktop UI)")
 
 	if err := fsFlags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -62,15 +66,21 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 
 	if rebuild {
+		indexmeta.Remove(indexmeta.Path(dataDir))
 		if err := os.RemoveAll(filepath.Join(dataDir, "index")); err != nil {
 			fmt.Fprintf(stderr, "xift index: clear old index: %v\n", err)
 			return 1
 		}
 	}
 
+	reporter := indexprogress.NewReporter(progressFile)
+	reporter.Start(0)
+	defer reporter.Close()
+
 	start := time.Now()
 	store, err := storage.Open(dataDir, storage.Options{})
 	if err != nil {
+		reporter.SetError(fmt.Sprintf("open storage: %v", err))
 		fmt.Fprintf(stderr, "xift index: open storage %q: %v\n", dataDir, err)
 		return 1
 	}
@@ -93,19 +103,26 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	var extraScanLines []VolumeScanSummaryLine
 
 	if len(targets) > 0 {
-		for idx, rawTarget := range targets {
+		// Resolve first so the progress volume roots match the ones
+		// indexDirectoryTree reports back through Begin/EndVolume.
+		absTargets := make([]string, 0, len(targets))
+		for _, rawTarget := range targets {
 			absPath, err := filepath.Abs(rawTarget)
 			if err != nil {
 				fmt.Fprintf(stderr, "xift index: resolve %q: %v\n", rawTarget, err)
 				return 1
 			}
+			absTargets = append(absTargets, absPath)
+		}
+		reporter.SetVolumes(absTargets)
+		for idx, absPath := range absTargets {
 			// Each target is scanned as its own volume rooted at absPath; the
 			// index's own data dir lives inside some of those roots.
 			if err := installSelfDataDirRulesForCLI(pruner.Rules(), dataDir, map[uint16]string{uint16(idx + 1): absPath}); err != nil {
 				fmt.Fprintf(stderr, "xift index: %v\n", err)
 				return 1
 			}
-			n, err := indexDirectoryTree(ctx, store, pruner, uint16(idx+1), absPath)
+			n, err := indexDirectoryTree(ctx, store, pruner, uint16(idx+1), absPath, reporter)
 			if err != nil {
 				fmt.Fprintf(stderr, "xift index: scan %q: %v\n", absPath, err)
 				return 1
@@ -126,9 +143,12 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		roots := make(map[uint16]string, len(vols))
 		scanLines := make([]VolumeScanSummaryLine, 0, len(vols))
+		rootList := make([]string, 0, len(vols))
 		for _, vol := range vols {
 			roots[vol.VolID] = vol.RootPath
+			rootList = append(rootList, vol.RootPath)
 		}
+		reporter.SetVolumes(rootList)
 		if err := installSelfDataDirRulesForCLI(pruner.Rules(), dataDir, roots); err != nil {
 			fmt.Fprintf(stderr, "xift index: %v\n", err)
 			return 1
@@ -139,17 +159,21 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 				fmt.Fprintf(stderr, "xift index: begin segment for %s: %v\n", vol.RootPath, err)
 				return 1
 			}
+			reporter.BeginVolume(vol.RootPath, func() uint64 { return uint64(sw.Count()) })
 			cursor, err := prov.FullScan(ctx, vol, sw)
 			if err != nil {
 				sw.Abort()
+				reporter.SetError(fmt.Sprintf("scan %s: %v", vol.RootPath, err))
 				fmt.Fprintf(stderr, "xift index: scan volume %s: %v\n", vol.RootPath, err)
 				return 1
 			}
 			meta, err := sw.Commit(cursor)
 			if err != nil {
+				reporter.SetError(fmt.Sprintf("commit %s: %v", vol.RootPath, err))
 				fmt.Fprintf(stderr, "xift index: commit segment for %s: %v\n", vol.RootPath, err)
 				return 1
 			}
+			reporter.EndVolume(vol.RootPath, uint64(meta.NodeCount))
 			totalNodes += uint64(meta.NodeCount)
 			volumes++
 			scanLines = append(scanLines, volumeScanLineAfter(prov, vol))
@@ -158,6 +182,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 
 	dur := time.Since(start)
+	reporter.SetPhase(indexprogress.PhaseDone)
 	stats := IndexStats{
 		DataDir:      dataDir,
 		IndexedNodes: totalNodes,
@@ -165,6 +190,19 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Workers:      provider.ResolveWorkers(workers),
 		DurationMs:   float64(dur.Microseconds()) / 1000.0,
 		VolumeScans:  extraScanLines,
+	}
+
+	// Persist the build outcome: the daemon reports duration from memory only,
+	// so without this file the number vanishes when the process exits.
+	if err := indexmeta.Write(indexmeta.Path(dataDir), indexmeta.BuildSummary{
+		FinishedAtMS: time.Now().UnixMilli(),
+		DurationMS:   dur.Milliseconds(),
+		Nodes:        totalNodes,
+		Volumes:      volumes,
+		Workers:      stats.Workers,
+		Partial:      volumes == 0,
+	}); err != nil {
+		fmt.Fprintf(stderr, "xift index: write build summary: %v\n", err)
 	}
 
 	if asJSON {
@@ -184,7 +222,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 
 // indexDirectoryTree performs a strictly read-only top-down scan of rootDir applying filter.Pruner
 // (including folded dependency shells and project ignore boundaries) and commits a Dense Segment.
-func indexDirectoryTree(ctx context.Context, store *storage.Engine, pruner *filter.Pruner, volID uint16, rootDir string) (uint32, error) {
+func indexDirectoryTree(ctx context.Context, store *storage.Engine, pruner *filter.Pruner, volID uint16, rootDir string, reporter *indexprogress.Reporter) (uint32, error) {
 	info, err := os.Stat(rootDir)
 	if err != nil {
 		return 0, err
@@ -207,6 +245,7 @@ func indexDirectoryTree(ctx context.Context, store *storage.Engine, pruner *filt
 			sw.Abort()
 		}
 	}()
+	reporter.BeginVolume(rootDir, func() uint64 { return uint64(sw.Count()) })
 
 	var nextKey uint64 = 1
 	rootKey := nextKey
@@ -326,6 +365,7 @@ func indexDirectoryTree(ctx context.Context, store *storage.Engine, pruner *filt
 		return 0, err
 	}
 	committed = true
+	reporter.EndVolume(rootDir, uint64(meta.NodeCount))
 	return meta.NodeCount, nil
 }
 

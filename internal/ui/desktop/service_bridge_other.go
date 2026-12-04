@@ -33,6 +33,6 @@ func SupportsElevatedIndex() bool {
 }
 
 // RunElevatedIndex is only supported on Windows.
-func RunElevatedIndex(string) error {
+func RunElevatedIndex(_, _ string) error {
 	return service.ErrUnsupported
 }

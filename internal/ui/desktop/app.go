@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/mr-dadong/Xift/internal/indexprogress"
 	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/query"
 	"github.com/mr-dadong/Xift/internal/storage"
@@ -93,8 +94,12 @@ type App struct {
 	firstScanPromptSent bool
 	fastIndexRunning    bool
 	fastIndexError      string
+	fastIndexProgress   *indexprogress.Progress
 	onFirstScanChoice   func(mode string)
 	onFastRebuild       func()
+	// deleteIndexArmed is the first click of the two-step "delete index" action.
+	deleteIndexArmed bool
+	onDeleteIndex    func()
 
 	// One-shot index completion announcement state, owned by the render thread.
 	nowFn             func() time.Time
@@ -249,6 +254,9 @@ func (a *App) ToggleSettings() {
 	a.settingsOpen = !a.settingsOpen
 	a.settingsStatus = ""
 	a.settingsStatusOK = false
+	// Leaving the page disarms the two-step delete so a later visit never shows
+	// a primed destructive button.
+	a.deleteIndexArmed = false
 	open := a.settingsOpen
 	buf := a.settingsBuf
 	a.mu.Unlock()

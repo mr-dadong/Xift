@@ -186,6 +186,12 @@ func ResolveWorkers(configured int) int {
 	return resolveWorkers(configured, runtime.GOMAXPROCS(0))
 }
 
+// ResolveWorkersFor is ResolveWorkers with an explicit core count so callers
+// can pin the policy without touching the real GOMAXPROCS.
+func ResolveWorkersFor(configured, gomaxprocs int) int {
+	return resolveWorkers(configured, gomaxprocs)
+}
+
 // resolveWorkers is the shared implementation; gomaxprocs is passed explicitly
 // so tests can pin the policy without touching the real GOMAXPROCS.
 func resolveWorkers(configured, gomaxprocs int) int {

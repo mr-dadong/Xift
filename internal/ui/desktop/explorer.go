@@ -8,6 +8,8 @@ import (
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/mr-dadong/Xift/internal/indexprogress"
+	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/query"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
@@ -174,8 +176,18 @@ func (a *App) renderMainWindow(c *ui.Context) {
 
 			ui.Spacer(c)
 
-			anchorDot, anchorLabel, anchorBG, anchorFG := indexAnchorState(snap, pal)
-			if statusPill(c, anchorDot, snap.Indexing, anchorLabel, anchorBG, anchorFG, pal).Clicked() {
+			// The elevated build owns the index state while it runs, so the
+			// anchor follows its published progress instead of the (empty,
+			// daemon-less) snapshot.
+			a.mu.Lock()
+			fastRunning, fastProgress := a.fastIndexRunning, a.fastIndexProgress
+			a.mu.Unlock()
+			anchorSnap := snap
+			if view, ok := fastProgressView(fastProgress); ok && fastRunning {
+				anchorSnap = view
+			}
+			anchorDot, anchorLabel, anchorBG, anchorFG := indexAnchorState(anchorSnap, pal)
+			if statusPill(c, anchorDot, anchorSnap.Indexing, anchorLabel, anchorBG, anchorFG, pal).Clicked() {
 				a.syncUIQueryAfterRender()
 				if !a.SettingsOpen() {
 					a.ToggleSettings()
@@ -329,21 +341,45 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 		Shadow(0, 4, 16, 0, pal.cardShadow).
 		Children(func() {
 			a.mu.Lock()
-			fastRunning, fastErr := a.fastIndexRunning, a.fastIndexError
+			fastRunning, fastErr, fastProg := a.fastIndexRunning, a.fastIndexError, a.fastIndexProgress
 			a.mu.Unlock()
 			switch {
 			case fastRunning:
+				view, hasProgress := fastProgressView(fastProg)
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(28, 28).Radius(7).Center().Background(pal.accentSoft).Children(func() {
 						ui.Icon(c, svgDrive).Size(14, 14).TextColor(pal.accent)
 					})
 					ui.Column(c).Gap(1).Children(func() {
 						ui.Text(c, "极速 MFT 索引建立中").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
-						ui.Text(c, "直读 NTFS 主文件表，完成后自动退出提权进程").FontSize(11).TextColor(pal.textMuted).SingleLine()
+						if view.CurrentVolume != "" {
+							ui.Text(c, "当前: "+view.CurrentVolume).FontSize(11).TextColor(pal.textMuted).SingleLine()
+						} else {
+							ui.Text(c, "直读 NTFS 主文件表，完成后自动退出提权进程").FontSize(11).TextColor(pal.textMuted).SingleLine()
+						}
 					})
 				})
+
+				// The elevated child publishes its own counters; until the first
+				// snapshot lands (or when an older binary runs without
+				// --progress-file) the card stays indeterminate.
+				if hasProgress {
+					renderVolumeChips(c, view, pal)
+					scanningSweepBar(c, view, pal)
+					stats := "已收录 " + formatCount(view.IndexedNodes) + " 项"
+					if elapsed := formatIndexElapsed(view.ElapsedMS); elapsed != "" {
+						stats += " · 已用 " + elapsed
+					}
+					ui.Text(c, stats).FontSize(13).FontWeight(600).TextColor(pal.accent).
+						ContentTransition(numericRoll).SingleLine()
+				}
+
+				ui.Spacer(c)
 				ui.Text(c, "无需安装后台服务，建库完成后将自动载入索引。").
 					FontSize(11).TextColor(pal.textFaint)
+				if fastErr != "" {
+					ui.Text(c, "已回退普通模式："+fastErr).FontSize(10.5).TextColor(pal.errorText)
+				}
 			case snap.Indexing:
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(28, 28).Radius(7).Center().Background(pal.accentSoft).Children(func() {
@@ -358,30 +394,7 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 				})
 
 				if len(snap.Volumes) > 0 {
-					current := indexVolumePosition(snap)
-					ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
-						for i, v := range snap.Volumes {
-							state := "待扫描"
-							dot := pal.textFaint
-							active := false
-							if current > 0 {
-								switch {
-								case i+1 < current:
-									state = "完成"
-									dot = pal.dotReady
-								case i+1 == current:
-									state = "扫描中"
-									dot = pal.dotBuilding
-									active = true
-								}
-							}
-							name := strings.TrimRight(v.Root, `\/:`)
-							if name == "" {
-								name = v.Root
-							}
-							volumeChip(c, dot, name+": "+state, active, pal)
-						}
-					})
+					renderVolumeChips(c, snap, pal)
 				}
 
 				scanningSweepBar(c, snap, pal)
@@ -422,6 +435,20 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 						FontSize(34).FontWeight(700).TextColor(pal.textStrong).ContentTransition(numericRoll).SingleLine()
 					ui.Text(c, "项文件与目录已建档").FontSize(12).TextColor(pal.textMuted).SingleLine()
 				})
+
+				// The build cost is the number users ask about after a first run;
+				// it comes from the persisted summary so it survives restarts.
+				if snap.HasLastBuild {
+					duration := formatIndexElapsed(snap.LastBuild.DurationMS)
+					if duration == "" {
+						duration = "不足 1 秒"
+					}
+					line := "上次建库用时 " + duration
+					if finished := snap.LastBuild.FinishedAt(); !finished.IsZero() {
+						line += " · " + finished.Local().Format("01-02 15:04")
+					}
+					ui.Text(c, line).FontSize(11.5).TextColor(pal.textMuted).SingleLine()
+				}
 
 				if len(snap.Volumes) > 0 {
 					ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
@@ -744,6 +771,56 @@ func renderCenteredEmptyMessage(c *ui.Context, title, subtitle string, pal palet
 			ui.Text(c, subtitle).FontSize(12).TextColor(pal.textFaint).SingleLine()
 		}
 	})
+}
+
+// renderVolumeChips draws the per-volume state chips of a build in flight:
+// everything before the current volume is done, the current one is scanning.
+func renderVolumeChips(c *ui.Context, snap SearchSnapshot, pal palette) {
+	current := indexVolumePosition(snap)
+	ui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
+		for i, v := range snap.Volumes {
+			state := "待扫描"
+			dot := pal.textFaint
+			active := false
+			if current > 0 {
+				switch {
+				case i+1 < current:
+					state = "完成"
+					dot = pal.dotReady
+				case i+1 == current:
+					state = "扫描中"
+					dot = pal.dotBuilding
+					active = true
+				}
+			}
+			name := strings.TrimRight(v.Root, `\/:`)
+			if name == "" {
+				name = v.Root
+			}
+			volumeChip(c, dot, name+": "+state, active, pal)
+		}
+	})
+}
+
+// fastProgressView adapts the elevated build's published progress to the
+// snapshot shape the volume chips and sweep bar already understand. The second
+// return value is false when there is nothing to show yet (no snapshot, or the
+// build already finished), which keeps the card indeterminate.
+func fastProgressView(p *indexprogress.Progress) (SearchSnapshot, bool) {
+	if p == nil || !p.Started() || p.Phase == indexprogress.PhaseDone || p.Phase == indexprogress.PhaseFailed {
+		return SearchSnapshot{}, false
+	}
+	view := SearchSnapshot{
+		Indexing:      true,
+		IndexedNodes:  p.IndexedNodes,
+		ElapsedMS:     p.ElapsedMS,
+		CurrentVolume: p.CurrentVolume,
+	}
+	view.Volumes = make([]ipc.VolumeScanStatus, 0, len(p.Volumes))
+	for _, v := range p.Volumes {
+		view.Volumes = append(view.Volumes, ipc.VolumeScanStatus{Root: v.Root})
+	}
+	return view, true
 }
 
 // indexVolumePosition reports the 1-based position of the volume being scanned

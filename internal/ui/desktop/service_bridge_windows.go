@@ -51,7 +51,11 @@ func SupportsElevatedIndex() bool {
 // RunElevatedIndex runs a one-shot elevated `xift index --rebuild` process via
 // UAC (`ShellExecuteExW` with `runas`), waits until it finishes and exits, and
 // returns any launch or exit failure. No persistent Windows service is installed.
-func RunElevatedIndex(dataDir string) error {
+//
+// progressPath, when non-empty, is passed through so the child publishes live
+// build progress there: elevation gives us no stdio handles, so a file is the
+// only channel the desktop host can poll.
+func RunElevatedIndex(dataDir, progressPath string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
@@ -59,6 +63,9 @@ func RunElevatedIndex(dataDir string) error {
 	args := []string{"index", "--rebuild"}
 	if dataDir != "" {
 		args = append(args, "--data-dir", quoteWindowsArg(dataDir))
+	}
+	if progressPath != "" {
+		args = append(args, "--progress-file", quoteWindowsArg(progressPath))
 	}
 	return shellExecuteRunAsAndWait(exe, strings.Join(args, " "))
 }

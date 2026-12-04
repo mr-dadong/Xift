@@ -18,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/mr-dadong/Xift/internal/daemon"
+	"github.com/mr-dadong/Xift/internal/indexprogress"
 	"github.com/mr-dadong/Xift/internal/storage"
 	"github.com/mr-dadong/Xift/internal/ui/desktop"
 	"github.com/mr-dadong/Xift/internal/ui/platform"
@@ -119,10 +120,34 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 		defer fastBuildBusy.Store(false)
 
 		supervisor.SetFastIndexState(true, "")
+		// The elevated child is launched through ShellExecuteExW (runas), which
+		// gives us no stdio, and the daemon that normally reports index.status
+		// is paused below. So the child publishes progress to a file and we
+		// republish it to the window worker while waiting for it to exit.
+		progressPath := filepath.Join(dataDir, indexprogress.FileName)
+		indexprogress.Remove(progressPath)
+		pollDone := make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-pollDone:
+					return
+				case <-ticker.C:
+				}
+				if p, err := indexprogress.Read(progressPath); err == nil {
+					supervisor.SetFastIndexProgress(&p)
+				}
+			}
+		}()
 		// Release the data directory lock cleanly before the one-shot elevated
 		// `xift index --rebuild` process writes the new MFT index.
 		daemonSupervisor.Pause()
-		err := desktop.RunElevatedIndex(dataDir)
+		err := desktop.RunElevatedIndex(dataDir, progressPath)
+		close(pollDone)
+		supervisor.SetFastIndexProgress(nil)
+		indexprogress.Remove(progressPath)
 		if err != nil {
 			log.Printf("xift ui: elevated fast index: %v (falling back to normal mode)", err)
 			supervisor.SetFastIndexState(false, err.Error())
@@ -130,6 +155,23 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 			supervisor.SetFastIndexState(false, "")
 		}
 		daemonSupervisor.Start(context.Background())
+	}
+
+	// deleteIndexFlow drops the on-disk index and re-opens the first-run choice,
+	// so a delete always ends in "you decide how to rebuild" rather than a
+	// silent re-scan. It only removes state this app created.
+	deleteIndexFlow := func() {
+		if !fastBuildBusy.CompareAndSwap(false, true) {
+			return
+		}
+		defer fastBuildBusy.Store(false)
+		daemonSupervisor.Pause()
+		supervisor.SetFastIndexState(false, "")
+		if err := daemon.PurgeLocalIndex(dataDir); err != nil {
+			log.Printf("xift ui: delete index: %v", err)
+			supervisor.SetFastIndexState(false, "删除索引失败："+err.Error())
+		}
+		supervisor.SetFirstScanPrompt(true)
 	}
 
 	supervisor = desktop.NewTraySupervisor(desktop.TraySupervisorConfig{
@@ -153,6 +195,7 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 			daemonSupervisor.Start(context.Background())
 		},
 		OnFastRebuild: runFastIndexFlow,
+		OnDeleteIndex: deleteIndexFlow,
 	})
 
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
@@ -282,6 +325,9 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 	app.SetFastRebuildHandler(func() {
 		emit(desktop.WorkerEvent{Evt: "rebuild-index-fast"})
 	})
+	app.SetDeleteIndexHandler(func() {
+		emit(desktop.WorkerEvent{Evt: "delete-index"})
+	})
 
 	mygo.App.OnQuit(func() {
 		app.Quit()
@@ -319,6 +365,9 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 						if c.FastIndexRunning || c.Error != "" {
 							app.SetFastIndexState(c.FastIndexRunning, c.Error)
 						}
+						if c.FastProgress != nil {
+							app.SetFastIndexProgress(c.FastProgress)
+						}
 						if c.PromptFirstScan {
 							app.SetFirstScanPrompt(true)
 						}
@@ -335,6 +384,7 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 				case "first-scan-state":
 					mygo.RunOnMain(func() {
 						app.SetFastIndexState(c.FastIndexRunning, c.Error)
+						app.SetFastIndexProgress(c.FastProgress)
 					})
 				case "hide":
 					mygo.RunOnMain(func() {
@@ -370,9 +420,5 @@ func runWindowWorker(endpoint string, stdout, stderr io.Writer) int {
 // hasIndexCache reports whether dataDir already contains a persisted index
 // MANIFEST, distinguishing a fresh first launch from subsequent starts.
 func hasIndexCache(dataDir string) bool {
-	if dataDir == "" {
-		return false
-	}
-	st, err := os.Stat(filepath.Join(dataDir, "index", "MANIFEST"))
-	return err == nil && !st.IsDir() && st.Size() > 0
+	return daemon.HasLocalIndex(dataDir)
 }

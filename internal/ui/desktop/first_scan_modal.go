@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"github.com/egoist/mygo/ui"
+
+	"github.com/mr-dadong/Xift/internal/indexprogress"
 )
 
 // SetFirstScanPrompt opens or closes the first-run indexing mode choice dialog.
@@ -12,6 +14,12 @@ func (a *App) SetFirstScanPrompt(open bool) {
 		a.firstScanPromptSent = false
 	}
 	a.mu.Unlock()
+	if open {
+		// "Choose how to build" implies there is no index to report on: drop the
+		// counters of a deleted index instead of showing numbers for files that
+		// no longer exist.
+		a.search.ClearIndexState()
+	}
 	a.syncDaemonPending()
 	if a.host != nil {
 		a.host.Invalidate()
@@ -61,6 +69,27 @@ func (a *App) syncDaemonPending() {
 	a.search.SetDaemonPending(pending)
 }
 
+// SetDeleteIndexHandler registers the callback invoked when the user confirms
+// deleting the local index in Settings -> Index.
+func (a *App) SetDeleteIndexHandler(fn func()) {
+	a.mu.Lock()
+	a.onDeleteIndex = fn
+	a.mu.Unlock()
+}
+
+// SetFastIndexProgress republishes the elevated build's live progress. The
+// elevated child cannot hand us stdio across the UAC boundary, so its published
+// progress file is the only source; nil means "no numbers yet" and the card
+// falls back to the indeterminate state.
+func (a *App) SetFastIndexProgress(p *indexprogress.Progress) {
+	a.mu.Lock()
+	a.fastIndexProgress = p
+	a.mu.Unlock()
+	if a.host != nil {
+		a.host.Invalidate()
+	}
+}
+
 // renderFirstScanPromptModal asks the user on a fresh (cache-less) Windows
 // launch whether to run a one-shot UAC-elevated MFT index build (exits
 // immediately after indexing, no background service installed) or use standard
@@ -107,7 +136,7 @@ func (a *App) renderFirstScanPromptModal(c *ui.Context, pal palette) {
 				Border(1, pal.panelEdge).
 				Gap(6).
 				Children(func() {
-					ui.Text(c, "极速模式：临时申请一次管理员权限直读 NTFS 主文件表，数秒即可完成；建完自动退出，不安装常驻后台服务。").
+					ui.Text(c, "极速模式：临时申请一次管理员权限直读 NTFS 主文件表，通常几十秒内完成（视磁盘与文件量而定）；建完自动退出，不安装常驻后台服务。").
 						FontSize(12).TextColor(pal.text)
 					ui.Text(c, "普通模式：无需管理员权限，在后台目录扫描建库，扫描期间即可边扫边搜。").
 						FontSize(12).TextColor(pal.textMuted)

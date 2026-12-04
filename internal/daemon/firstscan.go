@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mr-dadong/Xift/internal/indexmeta"
+	"github.com/mr-dadong/Xift/internal/indexprogress"
 	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/provider"
 	"github.com/mr-dadong/Xift/internal/storage"
@@ -15,6 +17,46 @@ import (
 
 // firstScanMarkerName marks a completed first scan inside the data directory.
 const firstScanMarkerName = "first-scan.done"
+
+// indexDirName is the storage tree inside the data directory.
+const indexDirName = "index"
+
+// HasLocalIndex reports whether dataDir already holds a committed index.
+func HasLocalIndex(dataDir string) bool {
+	if dataDir == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dataDir, indexDirName, "MANIFEST"))
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
+// PurgeLocalIndex deletes the daemon's own state for dataDir: the index tree,
+// the first-scan marker, the persisted build summary and any leftover progress
+// file. It never touches user files — only bookkeeping this app created. The
+// caller must have stopped the daemon (and any build) first.
+func PurgeLocalIndex(dataDir string) error {
+	if dataDir == "" {
+		return nil
+	}
+	indexmeta.Remove(indexmeta.Path(dataDir))
+	indexprogress.Remove(filepath.Join(dataDir, indexprogress.FileName))
+	// Windows can hold a segment handle for a moment after the daemon is
+	// paused, so retry briefly instead of reporting a spurious failure.
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = os.RemoveAll(filepath.Join(dataDir, indexDirName)); err == nil {
+			break
+		}
+		time.Sleep(time.Duration(50*(attempt+1)) * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dataDir, firstScanMarkerName)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
 
 // defaultFirstScanSegmentNodes caps one first-scan dense segment. It is
 // deliberately below storage.DefaultDenseSegmentNodes (10M) so rolling commits
@@ -68,6 +110,10 @@ type firstScan struct {
 	started       bool
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
+	// dataDir locates the persisted build summary; lastBuild mirrors it so a
+	// daemon restart can still answer "how long did the last build take".
+	dataDir   string
+	lastBuild indexmeta.BuildSummary
 
 	volumes []ipc.VolumeScanStatus
 }
@@ -82,6 +128,10 @@ func newFirstScan(cfg FirstScanConfig, store *storage.Engine, dataDir string) *f
 		store:        store,
 		markerPath:   filepath.Join(dataDir, firstScanMarkerName),
 		segmentNodes: segmentNodes,
+		dataDir:      dataDir,
+	}
+	if summary, ok := indexmeta.ReadDir(dataDir); ok {
+		f.lastBuild = summary
 	}
 	if store != nil {
 		// A non-empty index is complete whether it came from a first scan or an
@@ -308,6 +358,10 @@ func (f *firstScan) run(ctx context.Context) {
 			elapsed = 1
 		}
 		f.elapsedMS.Store(elapsed)
+		// Persist before announcing completion: a status observer that sees
+		// scanning=false must already be able to read the build summary.
+		f.persistBuildSummary(elapsed)
+		f.scanning.Store(false)
 	}()
 
 	vols := f.cfg.Volumes
@@ -388,16 +442,34 @@ func (f *firstScan) run(ctx context.Context) {
 	// The marker means "every fixed volume was scanned"; a partial scan keeps
 	// done=false and last_error so status can report the incomplete index.
 	if ctx.Err() != nil || len(vols) == 0 || successes != len(vols) {
-		f.scanning.Store(false)
 		return
 	}
 	if err := os.WriteFile(f.markerPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		f.setLastError(err)
-		f.scanning.Store(false)
 		return
 	}
 	f.done.Store(true)
-	f.scanning.Store(false)
+}
+
+// persistBuildSummary records this run's wall time and node count so the UI can
+// still report them after a restart. Best effort: a read-only data directory
+// only costs the number, never the index.
+func (f *firstScan) persistBuildSummary(elapsedMS int64) {
+	if f.dataDir == "" {
+		return
+	}
+	summary := indexmeta.BuildSummary{
+		FinishedAtMS: time.Now().UnixMilli(),
+		DurationMS:   elapsedMS,
+		Nodes:        f.indexedNodes.Load(),
+		Volumes:      len(f.cfg.Volumes),
+		Workers:      f.cfg.ScanWorkers,
+		Partial:      !f.done.Load(),
+	}
+	_ = indexmeta.Write(indexmeta.Path(f.dataDir), summary)
+	f.mu.Lock()
+	f.lastBuild = summary
+	f.mu.Unlock()
 }
 
 // recordScanOutcome updates the published mode/reason for vol after its scan
@@ -501,6 +573,7 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 	}
 	f.mu.Lock()
 	current, lastErr := f.currentVolume, f.lastErr
+	lastBuild := f.lastBuild
 	f.mu.Unlock()
 	var committed uint64
 	if f.store != nil {
@@ -516,6 +589,10 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 			}
 		}
 	}
+	var lastBuildPtr *indexmeta.BuildSummary
+	if lastBuild.Started() {
+		lastBuildPtr = &lastBuild
+	}
 	return ipc.IndexStatus{
 		Scanning:       scanning,
 		Done:           f.done.Load(),
@@ -526,6 +603,7 @@ func (f *firstScan) IndexStatus() ipc.IndexStatus {
 		Volumes:        f.volumes,
 		Workers:        f.cfg.ScanWorkers,
 		ElapsedMS:      elapsed,
+		LastBuild:      lastBuildPtr,
 	}
 }
 
