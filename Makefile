@@ -7,6 +7,28 @@
 # which needs CGO for the detector itself only (same carve-out as the CI
 # race job). CGO_ENABLED=0 remains the shipped-product gate everywhere.
 
+# Windows (native cmd/PowerShell): recipes are POSIX sh, but a stock
+# Windows PATH carries no sh.exe (Git for Windows only adds Git\cmd), so
+# mingw32 make falls back to cmd.exe for recipes and $(shell ...), and
+# every target breaks. Point SHELL at Git's sh.exe explicitly and prepend
+# Git's bin dirs to the make process PATH so both recipes and $(shell)
+# find sh, git, date, grep, awk alike. The 8.3 short name dodges the space
+# in "Program Files": make splits a spaced SHELL value on whitespace and
+# treats "C:/Program" as the shell. Probe the common layouts (Git for
+# Windows 64/32-bit, MSYS2); when none match, stay silent and keep the
+# stock behavior (POSIX hosts, Git Bash, CI runners already expose sh).
+ifeq ($(OS),Windows_NT)
+SH := $(firstword $(wildcard \
+	C:/PROGRA~1/Git/usr/bin/sh.exe \
+	C:/PROGRA~2/Git/usr/bin/sh.exe \
+	C:/msys64/usr/bin/sh.exe))
+ifneq ($(SH),)
+SHELL := $(SH)
+GITROOT := $(patsubst %/usr/bin/sh.exe,%,$(SH))
+export PATH := $(PATH);$(GITROOT)/usr/bin;$(GITROOT)/mingw64/bin;$(GITROOT)/cmd
+endif
+endif
+
 BIN      := xift
 PKG      := github.com/mr-dadong/Xift
 DIST     := dist
