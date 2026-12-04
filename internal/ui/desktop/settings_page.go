@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/mr-dadong/Xift/internal/indexmeta"
 	"github.com/mr-dadong/Xift/internal/ipc"
 	"github.com/mr-dadong/Xift/internal/service"
 	"github.com/mr-dadong/Xift/internal/storage"
@@ -267,7 +268,12 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 	if snap.Workers > 0 {
 		renderSettingsField(c, "后台并发", strconv.Itoa(snap.Workers), pal)
 	}
-	if len(snap.Volumes) > 0 {
+	// "扫描卷" describes what THIS build used, and only that. Reading it from the
+	// persisted summary keeps an elevated MFT rebuild from being relabelled
+	// "batch (no_privilege)" by the unprivileged daemon that reopens the index.
+	if snap.HasLastBuild && len(snap.LastBuild.Scans) > 0 {
+		renderSettingsField(c, "建库档位", formatBuildScans(snap.LastBuild.Scans), pal)
+	} else if len(snap.Volumes) > 0 {
 		renderSettingsField(c, "扫描卷", formatVolumeScans(snap.Volumes), pal)
 	}
 	if snap.Disconnected || snap.Total == 0 {
@@ -448,6 +454,18 @@ func formatElapsedSeconds(ms int64) string {
 
 // formatVolumeScans renders per-volume scan mode and reason codes.
 func formatVolumeScans(vols []ipc.VolumeScanStatus) string {
+	lines := make([]indexmeta.VolumeScan, 0, len(vols))
+	for _, v := range vols {
+		lines = append(lines, indexmeta.VolumeScan{Root: v.Root, Mode: v.Mode, Reason: v.Reason})
+	}
+	return formatBuildScans(lines)
+}
+
+// formatBuildScans renders the per-volume tiers a build recorded. It is a
+// different question from "what can the current process reach": a build that ran
+// elevated keeps its mft/journal tier here even though the daemon that re-reads
+// the summary is unprivileged.
+func formatBuildScans(vols []indexmeta.VolumeScan) string {
 	parts := make([]string, 0, len(vols))
 	for _, v := range vols {
 		name := strings.TrimRight(v.Root, `\/:`)

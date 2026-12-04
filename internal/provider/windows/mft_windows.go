@@ -148,10 +148,10 @@ func (p *Provider) scanNTFSMFT(
 	writer provider.SegmentWriter,
 ) (uint64, error) {
 	mode := vol.EffectiveScanMode()
-	_, err := p.scanNTFSRawMFT(ctx, vol, driveLetter, writer)
+	_, cursor, err := p.scanNTFSRawMFT(ctx, vol, driveLetter, writer)
 	if err == nil {
 		p.recordOutcome(vol.VolID, mode, "")
-		return 0, nil
+		return cursor, nil
 	}
 	if ctx.Err() != nil || !rawMFTFallbackEligible(err) {
 		return 0, err
@@ -175,24 +175,36 @@ func (p *Provider) scanNTFSMFT(
 	return cursor, ferr
 }
 
-// scanNTFSRawMFT attempts the single-pass raw reader and returns its stats.
+// scanNTFSRawMFT attempts the single-pass raw reader and returns its stats plus
+// the journal cursor to persist for this volume.
+//
+// The raw reader consumes $MFT, not the journal, so the cursor has to be queried
+// explicitly. It is read BEFORE the scan starts: the watcher resumes from it and
+// then replays everything that changed while the scan ran. Returning 0 instead
+// would restart the watcher at the very beginning of the journal, and replaying
+// years of delete records onto a fresh index silently drains it.
 func (p *Provider) scanNTFSRawMFT(
 	ctx context.Context,
 	vol provider.VolumeInfo,
 	driveLetter string,
 	writer provider.SegmentWriter,
-) (rawMFTStats, error) {
+) (rawMFTStats, uint64, error) {
 	handle, err := openVolumeReadOnly(driveLetter, false)
 	if err != nil {
-		return rawMFTStats{}, err
+		return rawMFTStats{}, 0, err
 	}
 	defer windows.CloseHandle(handle)
+
+	var startCursor uint64
+	if jd, qErr := queryUSNJournal(handle, false); qErr == nil && jd.NextUsn > 0 {
+		startCursor = uint64(jd.NextUsn)
+	}
 
 	rootFRN := resolveNTFSRootFRN(driveLetter, vol.RootKey)
 	ci := p.pruner.Rules().CaseInsensitive()
 	volRoot := driveLetter + `:\`
 
-	return p.scanVolumeRawMFT(ctx, handleReader{h: handle}, rawMFTScanOptions{
+	stats, err := p.scanVolumeRawMFT(ctx, handleReader{h: handle}, rawMFTScanOptions{
 		VolID:    vol.VolID,
 		RootFRN:  rootFRN,
 		RootName: driveLetter + ":",
@@ -214,6 +226,10 @@ func (p *Provider) scanNTFSRawMFT(
 			return xiftM, gitM
 		},
 	})
+	if err != nil {
+		return stats, 0, err
+	}
+	return stats, startCursor, nil
 }
 
 // rawMFTFallbackEligible reports whether err allows retrying with another path.

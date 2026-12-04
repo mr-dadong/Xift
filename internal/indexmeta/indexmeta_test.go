@@ -3,6 +3,7 @@ package indexmeta
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -16,6 +17,10 @@ func TestWriteReadRoundTrip(t *testing.T) {
 		Nodes:        4_963_655,
 		Volumes:      3,
 		Workers:      8,
+		Scans: []VolumeScan{
+			{Root: `C:`, Mode: "journal"},
+			{Root: `D:`, Mode: "batch", Reason: "no_privilege"},
+		},
 	}
 	if err := Write(path, want); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -24,7 +29,7 @@ func TestWriteReadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("summary = %+v, want %+v", got, want)
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
