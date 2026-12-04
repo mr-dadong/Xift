@@ -451,6 +451,18 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 					}
 				})
 
+			case snap.DaemonPending:
+				// No daemon by design: the user is choosing how to build the
+				// first index, so there is nothing to reconnect to.
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "本地索引").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+					ui.Spacer(c)
+					ui.Box(c).Size(7, 7).Radius(4).Background(pal.dotWarn)
+				})
+				ui.Text(c, "尚未建立索引").FontSize(14).FontWeight(600).TextColor(pal.textBody).SingleLine()
+				ui.Text(c, "在弹窗中选择建库方式后即可开始检索，扫描期间也能边扫边搜。").FontSize(11.5).TextColor(pal.textMuted)
+				ui.Spacer(c)
+
 			default:
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "本地索引").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
@@ -701,6 +713,10 @@ func indexAnchorState(snap SearchSnapshot, pal palette) (ui.Color, string, ui.Co
 	switch {
 	case snap.Disconnected:
 		return pal.dotError, "未连接本地 Daemon", pal.errorBG, pal.errorText
+	// The host has not started the daemon yet (first-run choice, elevated
+	// rebuild): nothing is broken, so the anchor stays quiet instead of red.
+	case snap.DaemonPending && !snap.Indexing && !snap.IndexDone:
+		return pal.dotWarn, "尚未建立索引", pal.chipBG, pal.textMuted
 	case snap.Indexing:
 		label := "正在建立索引"
 		if pos := indexVolumePosition(snap); pos > 0 {

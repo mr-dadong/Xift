@@ -70,6 +70,10 @@ type SearchSnapshot struct {
 	Loading      bool
 	Disconnected bool
 	Error        string
+	// DaemonPending reports that the desktop host has intentionally not started
+	// the daemon yet (first-run index choice, one-shot elevated rebuild), so an
+	// unreachable endpoint is expected rather than an error.
+	DaemonPending bool
 	// Indexing reports that the daemon is building its first index.
 	Indexing       bool
 	IndexedNodes   uint64
@@ -135,6 +139,9 @@ type SearchController struct {
 	loading      bool
 	disconnected bool
 	errMsg       string
+	// daemonPending suppresses background connection errors while the host has
+	// deliberately left the daemon down; it clears on the first successful reply.
+	daemonPending bool
 
 	indexing         bool
 	indexedNodes     uint64
@@ -449,6 +456,7 @@ func (s *SearchController) runQuery(ctx context.Context, cancel context.CancelFu
 	s.warnings = append([]string(nil), meta.Warnings...)
 	s.disconnected = false
 	s.errMsg = ""
+	s.daemonPending = false
 	if meta.Retained == 0 {
 		s.pageOffset = 0
 		s.rows = nil
@@ -558,6 +566,7 @@ func (s *SearchController) Snapshot() SearchSnapshot {
 		Loading:          s.loading,
 		Disconnected:     s.disconnected,
 		Error:            s.errMsg,
+		DaemonPending:    s.daemonPending,
 		Indexing:         s.indexing,
 		IndexedNodes:     s.indexedNodes,
 		CommittedNodes:   s.committedNodes,
@@ -582,6 +591,33 @@ type indexAdminClient interface {
 	Admin(ctx context.Context, op string, payload []byte) ([]byte, error)
 }
 
+// SetDaemonPending records that the desktop host has deliberately left the
+// daemon down for now (waiting for the first-run index choice, or running a
+// one-shot elevated rebuild). While pending, background status probes treat an
+// unreachable endpoint as expected instead of reporting a connection error.
+func (s *SearchController) SetDaemonPending(pending bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	changed := s.daemonPending != pending
+	s.daemonPending = pending
+	if pending {
+		// The pending state owns the messaging; drop any stale error so the
+		// first-run dialog never sits under a red banner.
+		s.disconnected = false
+		s.errMsg = ""
+	}
+	s.mu.Unlock()
+	if changed {
+		s.notify()
+	}
+}
+
 // RefreshIndexStatus queries first-scan progress immediately, without waiting
 // for a search to return empty. The UI calls it when a window is shown so an
 // in-progress first scan is visible from the first frame.
@@ -604,9 +640,11 @@ func (s *SearchController) RefreshIndexStatus() {
 		if err != nil {
 			// The tray host may still be starting the daemon: report the
 			// unreachable state honestly and keep polling so progress appears
-			// as soon as it answers.
+			// as soon as it answers. When the host has deliberately left the
+			// daemon down (first-run choice, elevated rebuild) there is nothing
+			// to report, so only the pending state is kept.
 			s.mu.Lock()
-			if !s.closed {
+			if !s.closed && !s.daemonPending {
 				s.disconnected = true
 				s.errMsg = "未连接到本地 Daemon"
 			}
@@ -704,12 +742,16 @@ func (s *SearchController) pollIndexOnce(parent context.Context) bool {
 		}
 		// The daemon went away mid-scan. Drop the connection and keep polling so
 		// the supervisor's replacement is picked up, showing the retry state.
+		// A pending daemon (paused for an elevated rebuild) is expected to go
+		// away, so it must not surface as an error.
 		s.dropClient(client)
 		s.mu.Lock()
 		if !s.closed {
 			s.indexing = false
-			s.disconnected = true
-			s.errMsg = err.Error()
+			if !s.daemonPending {
+				s.disconnected = true
+				s.errMsg = err.Error()
+			}
 		}
 		s.mu.Unlock()
 		s.notify()
@@ -751,6 +793,7 @@ func (s *SearchController) applyIndexStatus(st ipc.IndexStatus, gen uint64) {
 	// A successful admin reply proves the daemon is reachable now.
 	s.disconnected = false
 	s.errMsg = ""
+	s.daemonPending = false
 	text, sort, desc := s.queryText, s.sort, s.desc
 	replay := !st.Scanning && text != "" && ((wasScanning && st.Done) || wasDisconnected)
 	if replay {

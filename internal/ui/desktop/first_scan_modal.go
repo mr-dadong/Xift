@@ -12,6 +12,7 @@ func (a *App) SetFirstScanPrompt(open bool) {
 		a.firstScanPromptSent = false
 	}
 	a.mu.Unlock()
+	a.syncDaemonPending()
 	if a.host != nil {
 		a.host.Invalidate()
 	}
@@ -43,9 +44,21 @@ func (a *App) SetFastIndexState(running bool, errMsg string) {
 		a.firstScanPromptOpen = false
 	}
 	a.mu.Unlock()
+	a.syncDaemonPending()
 	if a.host != nil {
 		a.host.Invalidate()
 	}
+}
+
+// syncDaemonPending tells the search controller whether the daemon is absent by
+// design right now: the first-run dialog is waiting for a choice, or a one-shot
+// elevated rebuild has paused the daemon. In both states a dial failure is
+// expected, so it must not be reported as a connection error.
+func (a *App) syncDaemonPending() {
+	a.mu.Lock()
+	pending := a.firstScanPromptOpen || a.fastIndexRunning
+	a.mu.Unlock()
+	a.search.SetDaemonPending(pending)
 }
 
 // renderFirstScanPromptModal asks the user on a fresh (cache-less) Windows
@@ -143,6 +156,10 @@ func (a *App) dispatchFirstScanChoice(mode string) {
 	}
 	cb := a.onFirstScanChoice
 	a.mu.Unlock()
+
+	// The daemon is still down until the chosen build path starts it, so keep
+	// the pending state (fast mode pauses the daemon for the elevated run).
+	a.syncDaemonPending()
 
 	if a.host != nil {
 		a.host.Invalidate()
