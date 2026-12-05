@@ -183,8 +183,15 @@ func (a *App) renderMainWindow(c *ui.Context) {
 			fastRunning, fastProgress := a.fastIndexRunning, a.fastIndexProgress
 			a.mu.Unlock()
 			anchorSnap := snap
-			if view, ok := fastProgressView(fastProgress); ok && fastRunning {
-				anchorSnap = view
+			if fastRunning {
+				if view, ok := fastProgressView(fastProgress); ok {
+					anchorSnap = view
+				} else if fastProgress != nil && fastProgress.Phase == indexprogress.PhaseDone {
+					// The child publishes done a moment before the host lifts the
+					// fast-build flag and restarts the daemon: keep the anchor in a
+					// loading state instead of dropping to "尚未建立索引".
+					anchorSnap = SearchSnapshot{DaemonStarting: true, IndexedNodes: fastProgress.IndexedNodes}
+				}
 			}
 			anchorDot, anchorLabel, anchorBG, anchorFG := indexAnchorState(anchorSnap, pal)
 			if statusPill(c, anchorDot, anchorSnap.Indexing, anchorLabel, anchorBG, anchorFG, pal).Clicked() {
@@ -478,6 +485,18 @@ func (a *App) renderIndexVitalityCard(c *ui.Context, snap SearchSnapshot, pal pa
 					}
 				})
 
+			case snap.DaemonStarting:
+				// The host restarted the daemon and it is loading the index:
+				// a normal handoff, so no reconnect affordance and no red state.
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "本地索引").FontSize(12.5).FontWeight(600).TextColor(pal.textStrong).SingleLine()
+					ui.Spacer(c)
+					ui.Box(c).Size(7, 7).Radius(4).Background(pal.dotBuilding)
+				})
+				ui.Text(c, "正在载入本地索引").FontSize(14).FontWeight(600).TextColor(pal.textBody).SingleLine()
+				ui.Text(c, "本地服务正在启动，载入完成后即可检索。").FontSize(11.5).TextColor(pal.textMuted)
+				ui.Spacer(c)
+
 			case snap.DaemonPending:
 				// No daemon by design: the user is choosing how to build the
 				// first index, so there is nothing to reconnect to.
@@ -740,6 +759,10 @@ func indexAnchorState(snap SearchSnapshot, pal palette) (ui.Color, string, ui.Co
 	switch {
 	case snap.Disconnected:
 		return pal.dotError, "未连接本地 Daemon", pal.errorBG, pal.errorText
+	// The host just lifted the pending flag and is bringing the daemon up: it
+	// is loading, not broken, so the anchor stays quiet instead of red.
+	case snap.DaemonStarting:
+		return pal.dotBuilding, "正在载入本地索引", pal.banner, pal.accent
 	// The host has not started the daemon yet (first-run choice, elevated
 	// rebuild): nothing is broken, so the anchor stays quiet instead of red.
 	case snap.DaemonPending && !snap.Indexing && !snap.IndexDone:

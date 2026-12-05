@@ -20,6 +20,12 @@ const (
 
 	defaultRequestTimeout    = 10 * time.Second
 	defaultIndexPollInterval = time.Second
+	// defaultDaemonStartGrace is how long background status probes stay quiet
+	// after the host lifts the deliberate-absence flag. The host lifts it right
+	// when it (re)starts the daemon (fast-build finish, first-run choice), and
+	// the endpoint takes a moment to bind; a dial failure in that window is not
+	// a genuine disconnect. Once the deadline passes, failures are reported.
+	defaultDaemonStartGrace = 5 * time.Second
 )
 
 // SearchClient abstracts the IPC client methods used by SearchController.
@@ -51,8 +57,12 @@ type SearchConfig struct {
 	PathSep           byte
 	RequestTimeout    time.Duration
 	IndexPollInterval time.Duration
-	Now               func() time.Time
-	OnChange          func()
+	// DaemonStartGrace bounds how long dial failures stay quiet after the host
+	// lifts the deliberate-absence flag, while the daemon it restarted comes up.
+	// Zero uses defaultDaemonStartGrace.
+	DaemonStartGrace time.Duration
+	Now              func() time.Time
+	OnChange         func()
 }
 
 // SearchSnapshot is an immutable view of the current search state for the UI thread.
@@ -75,6 +85,10 @@ type SearchSnapshot struct {
 	// the daemon yet (first-run index choice, one-shot elevated rebuild), so an
 	// unreachable endpoint is expected rather than an error.
 	DaemonPending bool
+	// DaemonStarting reports that the host just lifted DaemonPending and is
+	// bringing the daemon up right now: dial failures are expected for a short
+	// grace window, and the UI reads as "loading the index" instead of an error.
+	DaemonStarting bool
 	// Indexing reports that the daemon is building its first index.
 	Indexing       bool
 	IndexedNodes   uint64
@@ -147,6 +161,12 @@ type SearchController struct {
 	// daemonPending suppresses background connection errors while the host has
 	// deliberately left the daemon down; it clears on the first successful reply.
 	daemonPending bool
+	// daemonStarting suppresses dial failures for a bounded window after the
+	// pending flag is lifted: the host restarts the daemon at that moment, so
+	// the endpoint may not be bound yet. First success or the deadline ends it.
+	daemonStarting   bool
+	daemonStartUntil time.Time
+	daemonStartGrace time.Duration
 
 	indexing         bool
 	indexedNodes     uint64
@@ -183,6 +203,10 @@ func NewSearchController(cfg SearchConfig) *SearchController {
 	if pollInterval <= 0 {
 		pollInterval = defaultIndexPollInterval
 	}
+	grace := cfg.DaemonStartGrace
+	if grace <= 0 {
+		grace = defaultDaemonStartGrace
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -193,6 +217,7 @@ func NewSearchController(cfg SearchConfig) *SearchController {
 		pathSep:           sep,
 		requestTimeout:    timeout,
 		indexPollInterval: pollInterval,
+		daemonStartGrace:  grace,
 		nowFn:             nowFn,
 		onChange:          cfg.OnChange,
 	}
@@ -463,7 +488,7 @@ func (s *SearchController) runQuery(ctx context.Context, cancel context.CancelFu
 	s.warnings = append([]string(nil), meta.Warnings...)
 	s.disconnected = false
 	s.errMsg = ""
-	s.daemonPending = false
+	s.markDaemonReachableLocked()
 	if meta.Retained == 0 {
 		s.pageOffset = 0
 		s.rows = nil
@@ -514,6 +539,7 @@ func (s *SearchController) runFetchPage(ctx context.Context, cancel context.Canc
 	s.loading = false
 	s.disconnected = false
 	s.errMsg = ""
+	s.markDaemonReachableLocked()
 	s.mu.Unlock()
 
 	s.notify()
@@ -574,6 +600,7 @@ func (s *SearchController) Snapshot() SearchSnapshot {
 		Disconnected:     s.disconnected,
 		Error:            s.errMsg,
 		DaemonPending:    s.daemonPending,
+		DaemonStarting:   s.daemonStarting,
 		Indexing:         s.indexing,
 		IndexedNodes:     s.indexedNodes,
 		CommittedNodes:   s.committedNodes,
@@ -620,11 +647,45 @@ func (s *SearchController) SetDaemonPending(pending bool) {
 		// first-run dialog never sits under a red banner.
 		s.disconnected = false
 		s.errMsg = ""
+		s.daemonStarting = false
+		s.daemonStartUntil = time.Time{}
+	} else if changed {
+		// The host lifts this flag exactly when it (re)starts the daemon, so the
+		// endpoint may not be bound yet. Keep dial failures quiet until the first
+		// successful reply or the grace deadline, whichever comes first.
+		s.daemonStarting = true
+		s.daemonStartUntil = s.nowFn().Add(s.daemonStartGrace)
 	}
 	s.mu.Unlock()
 	if changed {
 		s.notify()
 	}
+}
+
+// dialFailureIsExpectedLocked reports whether a failed dial is explained by the
+// daemon being deliberately absent or still starting up. The start window is
+// bounded: once the grace deadline passes the failure is reported for real.
+// Callers must hold s.mu.
+func (s *SearchController) dialFailureIsExpectedLocked() bool {
+	if s.daemonPending {
+		return true
+	}
+	if s.daemonStarting {
+		if s.nowFn().Before(s.daemonStartUntil) {
+			return true
+		}
+		s.daemonStarting = false
+		s.daemonStartUntil = time.Time{}
+	}
+	return false
+}
+
+// markDaemonReachableLocked clears every start/pending suppression after a
+// successful reply proves the daemon is listening. Callers must hold s.mu.
+func (s *SearchController) markDaemonReachableLocked() {
+	s.daemonPending = false
+	s.daemonStarting = false
+	s.daemonStartUntil = time.Time{}
 }
 
 // ClearIndexState forgets everything this controller learned about the index.
@@ -685,7 +746,7 @@ func (s *SearchController) RefreshIndexStatus() {
 			// daemon down (first-run choice, elevated rebuild) there is nothing
 			// to report, so only the pending state is kept.
 			s.mu.Lock()
-			if !s.closed && !s.daemonPending {
+			if !s.closed && !s.dialFailureIsExpectedLocked() {
 				s.disconnected = true
 				s.errMsg = "未连接到本地 Daemon"
 			}
@@ -767,7 +828,21 @@ func (s *SearchController) pollIndexOnce(parent context.Context) bool {
 
 	client, err := s.ensureClient(ctx)
 	if err != nil {
-		// Keep polling: the tray host may still be starting the daemon.
+		// Keep polling: the tray host may still be starting the daemon. Dial
+		// failures stay quiet while the daemon is deliberately absent or within
+		// the bounded start window; once that window expires the failure is real
+		// and must surface instead of leaving a permanent "loading" state.
+		s.mu.Lock()
+		report := false
+		if !s.closed && s.daemonStarting && !s.dialFailureIsExpectedLocked() {
+			s.disconnected = true
+			s.errMsg = err.Error()
+			report = true
+		}
+		s.mu.Unlock()
+		if report {
+			s.notify()
+		}
 		return false
 	}
 	ac, ok := client.(indexAdminClient)
@@ -789,7 +864,7 @@ func (s *SearchController) pollIndexOnce(parent context.Context) bool {
 		s.mu.Lock()
 		if !s.closed {
 			s.indexing = false
-			if !s.daemonPending {
+			if !s.dialFailureIsExpectedLocked() {
 				s.disconnected = true
 				s.errMsg = err.Error()
 			}
@@ -838,7 +913,7 @@ func (s *SearchController) applyIndexStatus(st ipc.IndexStatus, gen uint64) {
 	// A successful admin reply proves the daemon is reachable now.
 	s.disconnected = false
 	s.errMsg = ""
-	s.daemonPending = false
+	s.markDaemonReachableLocked()
 	text, sort, desc := s.queryText, s.sort, s.desc
 	replay := !st.Scanning && text != "" && ((wasScanning && st.Done) || wasDisconnected)
 	if replay {

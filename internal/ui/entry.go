@@ -146,14 +146,18 @@ func runTraySupervisor(endpoint, startMode string, idleReclaim time.Duration, st
 		daemonSupervisor.Pause()
 		err := desktop.RunElevatedIndex(dataDir, progressPath)
 		close(pollDone)
-		supervisor.SetFastIndexProgress(nil)
 		indexprogress.Remove(progressPath)
+		// Publish the flag change before clearing the progress snapshot, so the
+		// worker never renders a frame where the build is done but the fast card
+		// still owns the anchor. The daemon restart happens right after; the
+		// worker keeps dial failures quiet for a bounded start grace meanwhile.
 		if err != nil {
 			log.Printf("xift ui: elevated fast index: %v (falling back to normal mode)", err)
 			supervisor.SetFastIndexState(false, err.Error())
 		} else {
 			supervisor.SetFastIndexState(false, "")
 		}
+		supervisor.SetFastIndexProgress(nil)
 		daemonSupervisor.Start(context.Background())
 	}
 
