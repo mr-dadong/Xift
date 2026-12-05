@@ -192,16 +192,32 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		VolumeScans:  extraScanLines,
 	}
 
+	// A rebuild is the only place worth auditing keys: the segment set is fresh
+	// and nothing has compacted it yet. Rows sharing a key are usually hardlinks
+	// (one row per path, one filesystem object), so this is a structural count
+	// rather than an error; the samples show the paths behind each shared key.
+	var audit storage.KeyAudit
+	if rebuild && totalNodes > 0 {
+		audit = store.AuditKeys(8)
+		if audit.SharedKeyRows > 0 {
+			fmt.Fprintf(stderr, "xift index: %d rows share a filesystem key (%d keys, %d rows)\n",
+				audit.SharedKeyRows, audit.UniqueKeys, audit.Total)
+		}
+	}
+
 	// Persist the build outcome: the daemon reports duration from memory only,
 	// so without this file the number vanishes when the process exits.
 	if err := indexmeta.Write(indexmeta.Path(dataDir), indexmeta.BuildSummary{
-		FinishedAtMS: time.Now().UnixMilli(),
-		DurationMS:   dur.Milliseconds(),
-		Nodes:        totalNodes,
-		Volumes:      volumes,
-		Workers:      stats.Workers,
-		Partial:      volumes == 0,
-		Scans:        scanLinesForSummary(extraScanLines),
+		FinishedAtMS:     time.Now().UnixMilli(),
+		DurationMS:       dur.Milliseconds(),
+		Nodes:            totalNodes,
+		Volumes:          volumes,
+		Workers:          stats.Workers,
+		Partial:          volumes == 0,
+		Scans:            scanLinesForSummary(extraScanLines),
+		UniqueKeys:       audit.UniqueKeys,
+		SharedKeyRows:    audit.SharedKeyRows,
+		SharedKeySamples: audit.Samples,
 	}); err != nil {
 		fmt.Fprintf(stderr, "xift index: write build summary: %v\n", err)
 	}
