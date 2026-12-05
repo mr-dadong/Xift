@@ -1400,14 +1400,27 @@ func (s *Segment) forEachDirRecord(fn func(nodeKey uint64, localIdx uint32, volI
 // PopulateDirMap loads live directory mappings from dirs.col into dirMap without touching hot.col or keys.idx.
 func (s *Segment) PopulateDirMap(dirMap *KeyMap) error {
 	if _, err := os.Stat(filepath.Join(s.dir, "dirs.col")); err == nil {
-		return s.forEachDirRecord(func(nodeKey uint64, localIdx uint32, volID uint16) {
+		loaded := 0
+		if err := s.forEachDirRecord(func(nodeKey uint64, localIdx uint32, volID uint16) {
 			if localIdx < s.meta.NodeCount && !s.IsDeleted(localIdx) {
 				dirMap.Put(volID, nodeKey, s.NodeIDAt(localIdx))
+				loaded++
 			}
-		})
+		}); err != nil {
+			return err
+		}
+		// An existing-but-empty dirs.col is worse than a missing one: the stat
+		// succeeds, so reading it yields no row and a caller would see an empty
+		// map. dirs.col is derived, so fall through to hot.col's FlagDir bit,
+		// which carries the same mapping.
+		if loaded > 0 {
+			return nil
+		}
 	}
 	if s.tier2 {
-		return nil // dirs.col is always written for Tier 2 segments.
+		// Tier 2 keeps its keys in keys.idx rather than in memory; dirs.col is
+		// always written for it, so an empty one is not recoverable here.
+		return nil
 	}
 	for i := range s.keys {
 		e := s.keys[i]

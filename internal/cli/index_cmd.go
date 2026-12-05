@@ -201,6 +201,7 @@ func runIndex(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		Volumes:      volumes,
 		Workers:      stats.Workers,
 		Partial:      volumes == 0,
+		Scans:        scanLinesForSummary(extraScanLines),
 	}); err != nil {
 		fmt.Fprintf(stderr, "xift index: write build summary: %v\n", err)
 	}
@@ -399,4 +400,18 @@ func volumeScanLineAfter(prov provider.FSProvider, vol provider.VolumeInfo) Volu
 		}
 	}
 	return line
+}
+
+// scanLinesForSummary converts the per-volume outcome lines into the persisted
+// form, so the settings page can report what this build used instead of
+// re-probing under whatever privilege the next process happens to have.
+func scanLinesForSummary(lines []VolumeScanSummaryLine) []indexmeta.VolumeScan {
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make([]indexmeta.VolumeScan, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, indexmeta.VolumeScan{Root: l.Root, Mode: l.Mode, Reason: l.Reason})
+	}
+	return out
 }

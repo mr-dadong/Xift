@@ -18,6 +18,17 @@ import (
 // (not inside) `index`, because `xift index --rebuild` removes that directory.
 const FileName = "index-build.json"
 
+// VolumeScan records the collection tier one volume's scan actually took during
+// this build, and why it downgraded. It is captured at build time on purpose:
+// re-probing after the build runs in a different process and privilege level, so
+// an unprivileged daemon would report "batch (no_privilege)" for a build that in
+// fact ran the privileged MFT path.
+type VolumeScan struct {
+	Root   string `json:"root"`
+	Mode   string `json:"mode"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // BuildSummary is the persisted outcome of one index build.
 type BuildSummary struct {
 	// FinishedAtMS is when the build stopped, in Unix milliseconds.
@@ -33,6 +44,9 @@ type BuildSummary struct {
 	// Partial marks a build that finished with volumes missing (an unreadable
 	// disk, an aborted scan); the index is usable but incomplete.
 	Partial bool `json:"partial,omitempty"`
+	// Scans is the per-volume collection path this build actually took. Empty
+	// for a build that never enumerated volumes (explicit targets).
+	Scans []VolumeScan `json:"scans,omitempty"`
 }
 
 // Path returns the summary path for a data directory.

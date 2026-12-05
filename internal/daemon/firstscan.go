@@ -465,11 +465,27 @@ func (f *firstScan) persistBuildSummary(elapsedMS int64) {
 		Volumes:      len(f.cfg.Volumes),
 		Workers:      f.cfg.ScanWorkers,
 		Partial:      !f.done.Load(),
+		Scans:        f.scanLines(),
 	}
 	_ = indexmeta.Write(indexmeta.Path(f.dataDir), summary)
 	f.mu.Lock()
 	f.lastBuild = summary
 	f.mu.Unlock()
+}
+
+// scanLines snapshots the published per-volume collection path, so the persisted
+// summary carries what this scan actually ran rather than a later re-probe.
+func (f *firstScan) scanLines() []indexmeta.VolumeScan {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.volumes) == 0 {
+		return nil
+	}
+	out := make([]indexmeta.VolumeScan, 0, len(f.volumes))
+	for _, v := range f.volumes {
+		out = append(out, indexmeta.VolumeScan{Root: v.Root, Mode: v.Mode, Reason: v.Reason})
+	}
+	return out
 }
 
 // recordScanOutcome updates the published mode/reason for vol after its scan

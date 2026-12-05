@@ -183,7 +183,7 @@ func collectRawScan(t *testing.T, letter string, vol provider.VolumeInfo, rootFR
 	t.Helper()
 	p := New(nil, provider.Options{DisableLowPriority: true})
 	w := &collectWriter{}
-	_, err := p.scanNTFSRawMFT(context.Background(), vol, letter, w)
+	_, _, err := p.scanNTFSRawMFT(context.Background(), vol, letter, w)
 	if err != nil {
 		return nil, err
 	}
