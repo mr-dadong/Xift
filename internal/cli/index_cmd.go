@@ -391,7 +391,8 @@ func installSelfDataDirRulesForCLI(rules *filter.RuleEngine, dataDir string, vol
 
 // volumeScanLineAfter reports the collection path a volume's scan actually took
 // when the provider can say. Providers without ScanOutcome keep the probed mode.
-func volumeScanLineAfter(prov provider.FSProvider, vol provider.VolumeInfo) VolumeScanSummaryLine {	line := VolumeScanSummaryLine{Root: vol.RootPath, Mode: string(vol.EffectiveScanMode()), Reason: vol.ScanReason}
+func volumeScanLineAfter(prov provider.FSProvider, vol provider.VolumeInfo) VolumeScanSummaryLine {
+	line := VolumeScanSummaryLine{Root: vol.RootPath, Mode: string(vol.EffectiveScanMode()), Reason: vol.ScanReason}
 	if reporter, ok := prov.(provider.ScanOutcomeReporter); ok {
 		if mode, reason := reporter.ScanOutcome(vol); mode != "" {
 			line.Mode = string(mode)
