@@ -86,7 +86,18 @@ func (w *liveWatch) compensateVolume(ctx context.Context, vol provider.VolumeInf
 		// evidence would be the worst possible response.
 		return fmt.Errorf("daemon: volume %d scan returned no records; refusing to tombstone", vol.VolID)
 	}
-	if err := w.tombstoneUnseen(vol.VolID, vol.RootKey, before, seen); err != nil {
+	if !scanLooksComplete(len(before), len(seen)) {
+		// The daemon is unprivileged, but the index it is validating may have been
+		// built by the one-shot elevated MFT rebuild, which sees whole subtrees a
+		// directory walk cannot reach. Tombstoning "indexed but not seen" would
+		// then discard the better index in favour of the weaker scan. A collapse
+		// this steep is evidence the scan is weaker, not that the files vanished:
+		// keep every row (the upserts above already refreshed what it did reach)
+		// and let the next privileged rebuild correct the rest.
+		//
+		// Returning nil keeps the watch subscription healthy; a privileged rebuild
+		// is the only thing that can widen this scan's view.
+	} else if err := w.tombstoneUnseen(vol.VolID, vol.RootKey, before, seen); err != nil {
 		return err
 	}
 	st.setCursor(cursor)
@@ -105,6 +116,35 @@ func (w *liveWatch) compensateVolume(ctx context.Context, vol provider.VolumeInf
 	}
 	w.setResumeCursor(vol.VolID, cursor)
 	return nil
+}
+
+// scanDropFloor is how many previously indexed keys may go unseen before the
+// difference is treated as evidence of a weaker scan. Below it the gap is
+// ordinary deletion; a real directory of a few thousand files can disappear and
+// still be a normal volume.
+const scanDropFloor = 10000
+
+// scanLooksComplete reports whether a compensating scan saw enough of the keys
+// the index already held to be trusted as a full view of the volume.
+//
+// A rebuild runs whatever collection path this process can reach. When the index
+// came from the elevated MFT rebuild and this process only has a directory walk,
+// the two differ by whole system subtrees, so "not seen" stops meaning "deleted".
+// Refusing to tombstone a collapse this steep turns a silent mass deletion into a
+// preserved index, and a privileged rebuild then repairs what the walk missed.
+func scanLooksComplete(before, seen int) bool {
+	if before <= 0 || seen >= before {
+		return true
+	}
+	dropped := before - seen
+	if dropped <= scanDropFloor {
+		return true
+	}
+	// Deletion is only the likely story while the drop stays under 40%. Beyond
+	// that, a weaker scan is the likelier explanation and the rows are kept:
+	// wrongly deleting a directory costs the user a real result, while wrongly
+	// keeping one costs a stale row until the next privileged rebuild.
+	return dropped*5 <= before*2
 }
 
 // liveKeys returns every node key currently indexed for volID.
