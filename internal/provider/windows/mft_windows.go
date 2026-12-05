@@ -179,10 +179,12 @@ func (p *Provider) scanNTFSMFT(
 // the journal cursor to persist for this volume.
 //
 // The raw reader consumes $MFT, not the journal, so the cursor has to be queried
-// explicitly. It is read BEFORE the scan starts: the watcher resumes from it and
-// then replays everything that changed while the scan ran. Returning 0 instead
-// would restart the watcher at the very beginning of the journal, and replaying
-// years of delete records onto a fresh index silently drains it.
+// explicitly. It is read AFTER the scan completes: the scan already reflects the
+// disk as it was while running, so resuming "now" closes the gap instead of
+// reopening it, and — the reason this matters — a cursor taken before a
+// many-second volume scan is old enough that the journal may have already wrapped
+// past it. A stale cursor makes the watcher fail with ErrCursorExpired, which
+// triggers a full compensating rebuild.
 func (p *Provider) scanNTFSRawMFT(
 	ctx context.Context,
 	vol provider.VolumeInfo,
@@ -194,11 +196,6 @@ func (p *Provider) scanNTFSRawMFT(
 		return rawMFTStats{}, 0, err
 	}
 	defer windows.CloseHandle(handle)
-
-	var startCursor uint64
-	if jd, qErr := queryUSNJournal(handle, false); qErr == nil && jd.NextUsn > 0 {
-		startCursor = uint64(jd.NextUsn)
-	}
 
 	rootFRN := resolveNTFSRootFRN(driveLetter, vol.RootKey)
 	ci := p.pruner.Rules().CaseInsensitive()
@@ -229,7 +226,13 @@ func (p *Provider) scanNTFSRawMFT(
 	if err != nil {
 		return stats, 0, err
 	}
-	return stats, startCursor, nil
+
+	// Resume point: the journal position as of completion.
+	var endCursor uint64
+	if jd, qErr := queryUSNJournal(handle, false); qErr == nil && jd.NextUsn > 0 {
+		endCursor = uint64(jd.NextUsn)
+	}
+	return stats, endCursor, nil
 }
 
 // rawMFTFallbackEligible reports whether err allows retrying with another path.
