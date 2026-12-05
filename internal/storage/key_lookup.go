@@ -1,9 +1,97 @@
 package storage
 
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
 // NodeKeyRef identifies one node by its volume and filesystem key.
 type NodeKeyRef struct {
 	VolID   uint16
 	NodeKey uint64
+}
+
+// KeyAudit summarises how live rows map onto filesystem keys.
+//
+// One row per filesystem object is the common case, but not a requirement: a
+// hardlinked file legitimately has one row per path while sharing a single
+// (volume, key). Those extra rows are separate, searchable paths, so
+// SharedKeyRows is a structural count, not an error. What it does expose is a
+// scanner that emitted the SAME path twice, which the resolved samples reveal.
+type KeyAudit struct {
+	Total         uint64   // live key rows scanned
+	UniqueKeys    uint64   // distinct (volID, nodeKey) pairs
+	SharedKeyRows uint64   // rows beyond the first for a repeated key (hardlinks)
+	Samples       []string // up to sampleLimit repeated keys with both paths
+}
+
+// AuditKeys counts duplicate keys across every live segment. It is intended for
+// post-build diagnostics (an explicit rebuild), not for the steady-state path:
+// it materialises one reference per live node and sorts them.
+//
+// Samples carry the resolved path of the repeated row. Two rows for one key mean
+// the same filesystem object was reached twice; the paths tell whether that came
+// from two distinct tree locations (a link followed twice) or one location
+// emitted twice.
+func (e *Engine) AuditKeys(sampleLimit int) KeyAudit {
+	var audit KeyAudit
+	if e == nil {
+		return audit
+	}
+	snap := e.AcquireSnapshot()
+	defer snap.Release()
+	if snap.closed {
+		return audit
+	}
+
+	type auditRef struct {
+		VolID   uint16
+		NodeKey uint64
+		NodeID  uint32
+	}
+	refs := make([]auditRef, 0, e.LiveCount())
+	snap.ForEachKey(func(volID uint16, nodeKey uint64, nodeID uint32) bool {
+		refs = append(refs, auditRef{VolID: volID, NodeKey: nodeKey, NodeID: nodeID})
+		return true
+	})
+	audit.Total = uint64(len(refs))
+	if len(refs) == 0 {
+		return audit
+	}
+
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].VolID != refs[j].VolID {
+			return refs[i].VolID < refs[j].VolID
+		}
+		return refs[i].NodeKey < refs[j].NodeKey
+	})
+
+	audit.UniqueKeys = 1
+	for i := 1; i < len(refs); i++ {
+		if refs[i].VolID != refs[i-1].VolID || refs[i].NodeKey != refs[i-1].NodeKey {
+			audit.UniqueKeys++
+			continue
+		}
+		audit.SharedKeyRows++
+		if len(audit.Samples) >= sampleLimit {
+			continue
+		}
+		key := fmt.Sprintf("%d:%d", refs[i].VolID, refs[i].NodeKey)
+		if n := len(audit.Samples); n > 0 && strings.HasPrefix(audit.Samples[n-1], key+" ") {
+			continue
+		}
+		a, aerr := snap.ResolvePath(refs[i-1].NodeID)
+		b, berr := snap.ResolvePath(refs[i].NodeID)
+		if aerr != nil {
+			a = "?"
+		}
+		if berr != nil {
+			b = "?"
+		}
+		audit.Samples = append(audit.Samples, fmt.Sprintf("%s %s | %s", key, a, b))
+	}
+	return audit
 }
 
 // LookupLiveNodeIDs resolves filesystem keys to live NodeIDs inside one

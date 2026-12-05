@@ -47,6 +47,17 @@ type BuildSummary struct {
 	// Scans is the per-volume collection path this build actually took. Empty
 	// for a build that never enumerated volumes (explicit targets).
 	Scans []VolumeScan `json:"scans,omitempty"`
+	// UniqueKeys is how many distinct (volume, node key) pairs the build left
+	// live, i.e. how many filesystem objects it indexed.
+	UniqueKeys uint64 `json:"unique_keys,omitempty"`
+	// SharedKeyRows is Nodes minus UniqueKeys: rows that share a filesystem key
+	// with another row. On NTFS that is normally a hardlink — one object reachable
+	// through several paths, each of which stays separately searchable. It is a
+	// structural count, not an error; a scanner bug would show up instead as two
+	// rows resolving to the SAME path (see SharedKeySamples).
+	SharedKeyRows uint64 `json:"shared_key_rows,omitempty"`
+	// SharedKeySamples renders a few shared keys as "volID:nodeKey pathA | pathB".
+	SharedKeySamples []string `json:"shared_key_samples,omitempty"`
 }
 
 // Path returns the summary path for a data directory.
