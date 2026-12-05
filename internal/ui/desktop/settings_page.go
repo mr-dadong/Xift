@@ -234,6 +234,8 @@ func (a *App) renderSettingsIndexSection(c *ui.Context, pal palette) {
 		state = "出错：" + snap.IndexError
 	case snap.Indexing:
 		state = "索引中"
+	case snap.DaemonStarting:
+		state = "载入中"
 	case snap.IndexDone || snap.SessionID != 0:
 		state = "已完成"
 	}

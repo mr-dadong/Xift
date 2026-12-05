@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -89,6 +90,71 @@ func TestFastIndexCardIgnoresFinishedSnapshot(t *testing.T) {
 	tester.Frame()
 	if tester.HasText("已收录") {
 		t.Fatalf("texts = %v, want no live counters once the build reported done", tester.Texts())
+	}
+}
+
+// TestFastBuildCompletionHandoffKeepsQuiet reproduces the reported flash: the
+// instant an elevated build finishes, the host lifts the pending flag before the
+// daemon it restarts has bound its endpoint, so the background poll failure in
+// that window must not paint a red "未连接到本地 Daemon" banner.
+func TestFastBuildCompletionHandoffKeepsQuiet(t *testing.T) {
+	app := newFastBuildApp(t)
+	// Mirrors the worker's show command: the fast-build flag arrives before the
+	// window renders.
+	app.SetFastIndexState(true, "")
+	app.ShowMain()
+	app.SetFastIndexProgress(&indexprogress.Progress{
+		Phase:        indexprogress.PhaseScanning,
+		IndexedNodes: 500,
+	})
+
+	tester := ui.NewTester(app.renderView, 900, 560)
+	assertQuiet := func(phase string) {
+		t.Helper()
+		tester.Frame()
+		if tester.HasText("未连接到本地 Daemon") || tester.HasText("未连接本地 Daemon") || tester.HasText("重试连接") {
+			t.Fatalf("%s texts = %v, a deliberate restart must not flash a connection error", phase, tester.Texts())
+		}
+	}
+	deadline := time.Now().Add(150 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		assertQuiet("while build runs")
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Build finished: republished progress clears first, then the host lifts the
+	// fast-build flag and restarts the daemon.
+	app.SetFastIndexProgress(nil)
+	app.SetFastIndexState(false, "")
+	deadline = time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		assertQuiet("during daemon handoff")
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tester.HasText("正在载入本地索引") {
+		t.Fatalf("texts = %v, want the loading anchor while the restarted daemon comes up", tester.Texts())
+	}
+}
+
+// TestFastBuildDoneSnapshotShowsLoadingAnchor verifies the footer does not drop
+// back to "尚未建立索引" after the child publishes done but before the daemon
+// takes over the status.
+func TestFastBuildDoneSnapshotShowsLoadingAnchor(t *testing.T) {
+	app := newFastBuildApp(t)
+	app.SetFastIndexState(true, "")
+	app.ShowMain()
+	app.SetFastIndexProgress(&indexprogress.Progress{
+		Phase:        indexprogress.PhaseDone,
+		IndexedNodes: 500,
+	})
+
+	tester := ui.NewTester(app.renderView, 900, 560)
+	tester.Frame()
+	if tester.HasText("尚未建立索引") {
+		t.Fatalf("texts = %v, must not claim the index is missing once the build reported done", tester.Texts())
+	}
+	if !tester.HasText("正在载入本地索引") {
+		t.Fatalf("texts = %v, want the loading anchor between build and daemon readiness", tester.Texts())
 	}
 }
 
